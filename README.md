@@ -67,23 +67,27 @@ protected by an automatic pre-update backup with rollback on failure.
 
 ## Download
 
-**Ready-to-run Windows builds are published on the [Releases page](../../releases).**
+**Installable Windows builds are published on the [Releases page](../../releases).**
 
 1. Open [Releases](../../releases) and pick the newest version.
-2. Download `ROHAN_DESKTOP_AI-<version>-windows-x64.zip`.
-3. Verify it against the published `.sha256`:
+2. Download `ROHAN_DESKTOP_AI-<version>-Setup.exe` and its `.sha256` checksum file.
+3. Verify the installer checksum in PowerShell:
 
    ```powershell
-   Get-FileHash .\ROHAN_DESKTOP_AI-<version>-windows-x64.zip -Algorithm SHA256
+   Get-FileHash .\ROHAN_DESKTOP_AI-<version>-Setup.exe -Algorithm SHA256
    ```
 
-4. Extract and run `ROHAN_DESKTOP_AI.exe`.
+   Compare the SHA-256 value with the text in the matching `.sha256` file.
+4. Double-click the `Setup.exe` and follow the installer. It installs for the current Windows user,
+   adds a Start menu shortcut, and offers an optional desktop shortcut. No Python installation is
+   required.
 
-No Python installation is required for the packaged build.
+The `.zip` asset is retained for the built-in updater and portable/manual use; it is **not** the
+normal installer. Do not download the Actions artifact if you want the direct installer: GitHub
+wraps workflow artifacts in a ZIP. Download the named `...-Setup.exe` asset from a GitHub Release.
 
-> If the Releases page is empty, no build has been published yet — use
-> [Running from source](#running-from-source) below. This is an early project; the first release
-> may not have happened yet.
+> If the Releases page has no Setup.exe yet, no installer release has been published. Use
+> [Running from source](#running-from-source) or wait for a versioned release.
 
 ---
 
