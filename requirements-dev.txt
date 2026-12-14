@@ -1,0 +1,5 @@
+-r requirements.txt
+pytest>=8,<10
+pyflakes>=3,<4
+# Optional: used only to validate the packaging spec on a build host.
+# pyinstaller>=6,<7
