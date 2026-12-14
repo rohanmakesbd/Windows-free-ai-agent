@@ -19,7 +19,6 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
 UninstallDisplayIcon={app}\{#AppExeName}
-SetupIconFile=assets\app.ico
 OutputDir=installer-output
 OutputBaseFilename=ROHAN_DESKTOP_AI-{#AppVersion}-Setup
 Compression=lzma2/ultra64

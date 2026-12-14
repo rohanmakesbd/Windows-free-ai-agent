@@ -15,7 +15,7 @@ def test_installer_is_a_per_user_x64_setup_with_shortcuts_and_uninstall():
     assert "{autodesktop}" in text
     assert "Uninstallable=yes" in text
     assert "postinstall" in text
-    assert "SetupIconFile=assets\\app.ico" in text
+    assert "SetupIconFile=" not in text  # no app.ico is checked in; use Inno Setup's default icon
 
 
 def test_release_workflow_builds_and_publishes_installer_and_keeps_updater_zip():
