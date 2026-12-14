@@ -133,10 +133,20 @@ jobs:
           $size = (Get-Item $exe).Length
           Write-Host "EXE size: $size bytes"
           if ($size -lt 5MB) { throw "The EXE is implausibly small; the build is broken." }
+          # certifi (a hard dependency of httpx) ships a public CA bundle, cacert.pem. PyInstaller
+          # always bundles it into the distribution, and it is NOT a secret or user data, so it
+          # must not trip the leak check. Any other file with a sensitive extension is still
+          # rejected, preserving the guarantee that no key material or user data is shipped.
           $leaks = Get-ChildItem -Path "dist/ROHAN_DESKTOP_AI" -Recurse -File |
-            Where-Object { $_.Extension -in '.db', '.sqlite', '.pem', '.key', '.sz', '.lzma' -or
-                           $_.Name -in '.env', 'app.db' }
-          if ($leaks) { throw "User data or key material found in the build output." }
+            Where-Object {
+              ($_.Extension -in '.db', '.sqlite', '.pem', '.key', '.sz', '.lzma' -or
+               $_.Name -in '.env', 'app.db') -and
+              $_.Name -ne 'cacert.pem'
+            }
+          if ($leaks) {
+            $leaks | ForEach-Object { Write-Warning "Leaked file: $($_.FullName)" }
+            throw "User data or key material found in the build output."
+          }
           # A real headless start proves the bundle imports its own dependencies.
           $env:QT_QPA_PLATFORM = "offscreen"
           $proc = Start-Process -FilePath $exe -PassThru -WindowStyle Hidden
