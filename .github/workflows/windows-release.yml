@@ -257,13 +257,22 @@ jobs:
             Write-Warning "No signature asset was produced."
           }
 
+      - name: Stage Windows installer artifact
+        shell: pwsh
+        run: |
+          $installer = "installer-output/ROHAN_DESKTOP_AI-${{ steps.version.outputs.version }}-Setup.exe"
+          $checksum = "release-assets/ROHAN_DESKTOP_AI-${{ steps.version.outputs.version }}-Setup.exe.sha256"
+          if (-not (Test-Path $installer) -or -not (Test-Path $checksum)) {
+            throw "Installer or checksum is missing before artifact upload."
+          }
+          New-Item -ItemType Directory -Path "installer-artifact" -Force | Out-Null
+          Copy-Item $installer, $checksum -Destination "installer-artifact/"
+
       - name: Upload verified release assets
         uses: actions/upload-artifact@v4
         with:
           name: rohan-desktop-ai-${{ steps.version.outputs.version }}-release-assets
-          path: |
-            release-assets/*
-            validation-reports/*
+          path: release-assets/*
           retention-days: 30
           if-no-files-found: error
 
@@ -271,9 +280,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: rohan-desktop-ai-${{ steps.version.outputs.version }}-windows-installer
-          path: |
-            installer-output/ROHAN_DESKTOP_AI-${{ steps.version.outputs.version }}-Setup.exe
-            release-assets/ROHAN_DESKTOP_AI-${{ steps.version.outputs.version }}-Setup.exe.sha256
+          path: installer-artifact/*
           retention-days: 30
           if-no-files-found: error
 
