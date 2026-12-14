@@ -1,0 +1,5 @@
+# Offline voice stack. Audio is recognized locally; a Vosk model folder is still
+# required and is supplied by the user, not by these packages.
+vosk>=0.3.45,<1
+sounddevice>=0.4.7,<1
+pyttsx3>=2.90,<3

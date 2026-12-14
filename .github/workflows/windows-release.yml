@@ -1,0 +1,288 @@
+# Builds, validates, and optionally publishes the Windows application.
+#
+# Triggers and behaviour:
+#   * Pull request        -> build + test + secret scan + packaging check. Never publishes.
+#   * Push of tag v*.*.*  -> the same, then publishes a GitHub Release with a downloadable
+#                            Windows ZIP so users need no Python installation.
+#   * Manual dispatch     -> build only, unless "publish" is ticked.
+#
+# Safety posture:
+#   * Publishing is gated behind a tag or an explicit checkbox, and the `release` environment.
+#   * The signing key is read from a repository secret, written to a temp file, used, deleted.
+#     It is never echoed, never uploaded as an artifact, and never cached.
+#   * A release is created only after tests, the secret scan, the EXE build, and asset
+#     verification have all passed.
+#   * Workflow permissions are read-only except in the publish job, which needs contents: write.
+name: Windows Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  pull_request:
+    paths:
+      - "app/**"
+      - "tests/**"
+      - "scripts/**"
+      - ".github/workflows/windows-release.yml"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Optional override (e.g. 0.2.0). Empty = use app/version.py. Build-only."
+        required: false
+        default: ""
+      publish:
+        description: "Publish a GitHub Release (maintainer only)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and validate (Windows 11 x64)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Validate version consistency
+        shell: pwsh
+        run: |
+          # The tag, app/version.py, and every documented version must agree before anything
+          # is built. This is what prevents a v0.1.0 tag labelling v0.2.0 code.
+          $args = @("scripts/check_version_consistency.py")
+          if ("${{ github.event_name }}" -eq "push") { $args += @("--tag", "${{ github.ref_name }}") }
+          python @args
+          if ($LASTEXITCODE -ne 0) { throw "Version consistency check failed." }
+
+      - name: Determine the version
+        id: version
+        shell: pwsh
+        run: |
+          # Single source of truth: app/version.py. A tag or manual input may only confirm it.
+          $canonical = (Select-String -Path app/version.py -Pattern 'APP_VERSION = "(.*?)"').Matches[0].Groups[1].Value
+          if ($canonical -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.\-]+)?$') {
+            throw "app/version.py is not a semantic version: $canonical"
+          }
+          $requested = ""
+          if ("${{ github.event_name }}" -eq "push") {
+            $requested = "${{ github.ref_name }}".TrimStart("v")
+          } elseif ("${{ inputs.version }}" -ne "") {
+            $requested = "${{ inputs.version }}"
+          }
+          if ($requested -ne "" -and $requested -ne $canonical) {
+            throw "Requested version $requested does not match app/version.py ($canonical). Bump the file first."
+          }
+          "version=$canonical" >> $env:GITHUB_OUTPUT
+          "tag=v$canonical" >> $env:GITHUB_OUTPUT
+          Write-Host "Building $canonical"
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt -r requirements-dev.txt
+          python -m pip install -r requirements-optional-windows.txt
+          python -m pip install pyinstaller
+
+      - name: Unit and integration tests
+        shell: pwsh
+        run: python -m pytest -q --maxfail=1
+
+      - name: Secret scan
+        shell: pwsh
+        run: python scripts/secret_scan.py
+
+      - name: Windows readiness doctor
+        shell: pwsh
+        run: python scripts/windows_doctor.py --report validation-reports
+
+      - name: Packaging spec validation
+        shell: pwsh
+        run: python -m pytest -q tests/test_packaging_spec.py
+
+      - name: Build the application (PyInstaller one-folder)
+        shell: pwsh
+        run: |
+          python -m PyInstaller --noconfirm --distpath dist --workpath build rohan_desktop_ai.spec
+          if (-not (Test-Path "dist/ROHAN_DESKTOP_AI/ROHAN_DESKTOP_AI.exe")) {
+            throw "The build did not produce ROHAN_DESKTOP_AI.exe"
+          }
+
+      - name: Validate the built package
+        shell: pwsh
+        run: |
+          $exe = "dist/ROHAN_DESKTOP_AI/ROHAN_DESKTOP_AI.exe"
+          $size = (Get-Item $exe).Length
+          Write-Host "EXE size: $size bytes"
+          if ($size -lt 5MB) { throw "The EXE is implausibly small; the build is broken." }
+          $leaks = Get-ChildItem -Path "dist/ROHAN_DESKTOP_AI" -Recurse -File |
+            Where-Object { $_.Extension -in '.db', '.sqlite', '.pem', '.key', '.sz', '.lzma' -or
+                           $_.Name -in '.env', 'app.db' }
+          if ($leaks) { throw "User data or key material found in the build output." }
+          # A real headless start proves the bundle imports its own dependencies.
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $proc = Start-Process -FilePath $exe -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 8
+          if ($proc.HasExited -and $proc.ExitCode -ne 0) {
+            throw "The packaged application exited with code $($proc.ExitCode)."
+          }
+          Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+          Write-Host "The packaged application started successfully."
+
+      - name: Build release assets
+        shell: pwsh
+        run: |
+          $keyPath = ""
+          if ("${{ secrets.UPDATE_SIGNING_KEY }}" -ne "") {
+            $keyPath = Join-Path $env:RUNNER_TEMP "update-signing-key.pem"
+            # Written with no BOM and never echoed.
+            [System.IO.File]::WriteAllText($keyPath, "${{ secrets.UPDATE_SIGNING_KEY }}")
+          } else {
+            Write-Warning "UPDATE_SIGNING_KEY is not configured; the manifest will be unsigned."
+          }
+          $args = @(
+            "scripts/build_release.py",
+            "--version", "${{ steps.version.outputs.version }}",
+            "--mode", "exe",
+            "--source-dir", "dist/ROHAN_DESKTOP_AI",
+            "--out", "release-assets",
+            "--repository", "${{ github.repository }}",
+            "--min-version", "0.1.0"
+          )
+          if ($keyPath) { $args += @("--key", $keyPath) }
+          python @args
+          if ($LASTEXITCODE -ne 0 -and "${{ secrets.UPDATE_SIGNING_KEY }}" -ne "") {
+            throw "Release asset generation failed."
+          }
+          Remove-Item $keyPath -ErrorAction SilentlyContinue
+
+      - name: Verify release version metadata
+        shell: pwsh
+        run: |
+          python scripts/check_version_consistency.py --tag "v${{ steps.version.outputs.version }}"
+          if ($LASTEXITCODE -ne 0) { throw "Version metadata is inconsistent after the build." }
+          $manifest = Get-Content release-assets/update-manifest.json -Raw | ConvertFrom-Json
+          if ($manifest.version -ne "${{ steps.version.outputs.version }}") {
+            throw "The manifest version does not match the build version."
+          }
+          if ($manifest.package -ne "ROHAN_DESKTOP_AI-${{ steps.version.outputs.version }}-windows-x64.zip") {
+            throw "The asset filename does not embed the build version."
+          }
+
+      - name: Verify the generated assets
+        shell: pwsh
+        run: |
+          $manifest = Get-Content release-assets/update-manifest.json -Raw | ConvertFrom-Json
+          $package = "release-assets/$($manifest.package)"
+          if (-not (Test-Path $package)) { throw "The manifest names a missing package." }
+          $actual = (Get-FileHash $package -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $manifest.package_sha256) { throw "Package SHA-256 does not match the manifest." }
+          if (Test-Path release-assets/update-manifest.sig) {
+            Write-Host "Signature asset present ($((Get-Item release-assets/update-manifest.sig).Length) bytes)."
+          } else {
+            Write-Warning "No signature asset was produced."
+          }
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rohan-desktop-ai-${{ steps.version.outputs.version }}-windows-x64
+          path: |
+            release-assets/*
+            validation-reports/*
+          retention-days: 30
+          if-no-files-found: error
+
+  publish:
+    name: Publish the GitHub Release
+    needs: build
+    if: |
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.publish)
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    environment: release
+    steps:
+      - name: Download the verified artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: rohan-desktop-ai-${{ needs.build.outputs.version }}-windows-x64
+          path: assets
+
+      - name: List what will be published
+        shell: pwsh
+        run: Get-ChildItem -Recurse assets | Select-Object FullName, Length
+
+      - name: Read the release metadata
+        id: meta
+        shell: pwsh
+        run: |
+          $manifest = Get-Content "assets/update-manifest.json" -Raw | ConvertFrom-Json
+          "version=$($manifest.version)" >> $env:GITHUB_OUTPUT
+          "tag=$($manifest.tag)" >> $env:GITHUB_OUTPUT
+          Write-Host "Publishing $($manifest.version) from tag $($manifest.tag)"
+
+      - name: Guard against re-publishing an existing release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # A tag push can be retried; never silently overwrite a published release.
+          $existing = gh release view "${{ steps.meta.outputs.tag }}" --json tagName 2>$null
+          if ($LASTEXITCODE -eq 0 -and $existing) {
+            throw "Release ${{ steps.meta.outputs.tag }} already exists. Delete it or bump the version."
+          }
+          Write-Host "Tag ${{ steps.meta.outputs.tag }} is free; continuing."
+
+      - name: Publish the GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # The asset list is explicit so a stray file can never be published by accident.
+          $files = @(
+            "assets/ROHAN_DESKTOP_AI-${{ steps.meta.outputs.version }}-windows-x64.zip",
+            "assets/ROHAN_DESKTOP_AI-${{ steps.meta.outputs.version }}-windows-x64.zip.sha256",
+            "assets/update-manifest.json",
+            "assets/RELEASE_NOTES.md"
+          )
+          if (Test-Path "assets/update-manifest.sig") { $files += "assets/update-manifest.sig" }
+          foreach ($f in $files) {
+            if (-not (Test-Path $f)) { throw "Expected release asset is missing: $f" }
+          }
+          gh release create "${{ steps.meta.outputs.tag }}" @files `
+            --title "ROHAN DESKTOP AI ${{ steps.meta.outputs.version }}" `
+            --notes-file "assets/RELEASE_NOTES.md" `
+            --latest
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed." }
+
+      - name: Confirm the download is reachable
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "${{ steps.meta.outputs.tag }}" --json assets --jq '.assets[].name'
+          $zip = "ROHAN_DESKTOP_AI-${{ steps.meta.outputs.version }}-windows-x64.zip"
+          $url = "https://github.com/${{ github.repository }}/releases/download/${{ steps.meta.outputs.tag }}/$zip"
+          $response = Invoke-WebRequest -Uri $url -Method Head -MaximumRedirection 5
+          if ($response.StatusCode -ge 400) { throw "Published asset is not downloadable." }
+          Write-Host "Downloadable at $url"

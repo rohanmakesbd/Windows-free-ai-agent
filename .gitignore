@@ -1,0 +1,71 @@
+# ── Secrets and local configuration ───────────────────────────────────────────
+# Real credentials must never be committed. Only the placeholder example ships.
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+!app/updater/keys/*.pub
+secrets.json
+credentials.json
+/uploads/
+server-access-token
+
+# ── Local user data ───────────────────────────────────────────────────────────
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+data/
+user-data/
+logs/
+cache/
+temporary/
+browser_profiles/
+voice_models/
+exports/
+
+# ── Backups and editor leftovers ──────────────────────────────────────────────
+*.bak
+*.orig
+*.rej
+*.old
+*.save
+*.swp
+*~
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+*.part
+
+# ── Build and distribution artifacts ──────────────────────────────────────────
+build/
+dist/
+/ROHAN_DESKTOP_AI-*.zip
+/ROHAN_DESKTOP_AI-*.zip.sha256
+handoff/
+release-assets/
+validation-reports/
+.update-rollback/
+*.whl
+
+# ── Python ────────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ── Packaging ─────────────────────────────────────────────────────────────────
+# The PyInstaller spec is source and is tracked; generated copies are not.
+!rohan_desktop_ai.spec
+
+# ── OS / editor ───────────────────────────────────────────────────────────────
+.idea/
+.vscode/
