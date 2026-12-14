@@ -168,7 +168,7 @@ jobs:
           } else {
             Write-Warning "UPDATE_SIGNING_KEY is not configured; the manifest will be unsigned."
           }
-          $args = @(
+          $releaseArgs = @(
             "scripts/build_release.py",
             "--version", "${{ steps.version.outputs.version }}",
             "--mode", "exe",
@@ -179,14 +179,14 @@ jobs:
           )
           # When the signing key secret is absent (e.g. pull-request / validation builds) the
           # manifest is intentionally unsigned. Pass --allow-unsigned so build_release.py exits
-          # 0 instead of 1; a real signing failure (key present but signing broken) is still
-          # caught by the check below.
-          if ($keyPath) { $args += @("--key", $keyPath) } else { $args += "--allow-unsigned" }
-          python @args
-          if ($LASTEXITCODE -ne 0 -and "${{ secrets.UPDATE_SIGNING_KEY }}" -ne "") {
-            throw "Release asset generation failed."
+          # 0 instead of 1. Keep this array separate from PowerShell's automatic $args variable.
+          if ($keyPath) { $releaseArgs += @("--key", $keyPath) } else { $releaseArgs += "--allow-unsigned" }
+          & python @releaseArgs
+          $buildExitCode = $LASTEXITCODE
+          if ($buildExitCode -ne 0) {
+            throw "Release asset generation failed with exit code $buildExitCode."
           }
-          Remove-Item $keyPath -ErrorAction SilentlyContinue
+          if ($keyPath) { Remove-Item $keyPath -ErrorAction SilentlyContinue }
 
       - name: Verify release version metadata
         shell: pwsh
