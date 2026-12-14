@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 import yaml
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "windows-release.yml"
@@ -17,6 +19,30 @@ WORKFLOW = ROOT / ".github" / "workflows" / "windows-release.yml"
 @pytest.fixture(scope="module")
 def workflow():
     return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+
+
+@pytest.fixture
+def signing_key(tmp_path):
+    """Generate a throwaway EC P-256 keypair so the signing-dependent release tests run
+
+    without depending on the repository secret ``UPDATE_SIGNING_KEY`` (which is only
+    present in tag-push / publish runs, never in plain pull-request CI). The private
+    key is written to a temp file and handed to ``build_release.py`` via ``--key``;
+    the matching public key is returned for signature verification.
+    """
+    private_key = ec.generate_private_key(ec.SECP256R1())
+    private_pem = private_key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    public_pem = private_key.public_key().public_bytes(
+        serialization.Encoding.PEM,
+        serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    key_path = tmp_path / "test-signing-key.pem"
+    key_path.write_bytes(private_pem)
+    return key_path, public_pem
 
 
 def test_workflow_file_exists_and_parses(workflow):
@@ -127,11 +153,11 @@ def test_build_release_script_refuses_a_bad_version():
     assert "semantic" in (result.stdout + result.stderr).lower()
 
 
-def test_build_release_produces_the_full_asset_set(tmp_path):
+def test_build_release_produces_the_full_asset_set(tmp_path, signing_key):
     result = subprocess.run(
         [sys.executable, "scripts/build_release.py", "--version", "0.9.9",
          "--mode", "source", "--out", str(tmp_path),
-         "--notes-text", "Test notes"],
+         "--notes-text", "Test notes", "--key", str(signing_key[0])],
         cwd=ROOT, capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr
     names = {path.name for path in tmp_path.iterdir()}
@@ -146,9 +172,9 @@ def test_build_release_produces_the_full_asset_set(tmp_path):
     assert manifest["package"] == package
 
 
-def test_release_package_excludes_user_data_and_the_venv(tmp_path):
+def test_release_package_excludes_user_data_and_the_venv(tmp_path, signing_key):
     subprocess.run([sys.executable, "scripts/build_release.py", "--version", "0.9.8",
-                    "--mode", "source", "--out", str(tmp_path)],
+                    "--mode", "source", "--out", str(tmp_path), "--key", str(signing_key[0])],
                    cwd=ROOT, capture_output=True, text=True, timeout=120, check=True)
     package = next(tmp_path.glob("*windows-x64.zip"))
     with zipfile.ZipFile(package) as archive:
@@ -158,9 +184,10 @@ def test_release_package_excludes_user_data_and_the_venv(tmp_path):
         assert not any(forbidden in name for name in names), f"{forbidden} leaked into the package"
 
 
-def test_release_package_stages_and_verifies(tmp_path):
+def test_release_package_stages_and_verifies(tmp_path, signing_key):
+    key_path, public_pem = signing_key
     subprocess.run([sys.executable, "scripts/build_release.py", "--version", "0.9.7",
-                    "--mode", "source", "--out", str(tmp_path)],
+                    "--mode", "source", "--out", str(tmp_path), "--key", str(key_path)],
                    cwd=ROOT, capture_output=True, text=True, timeout=120, check=True)
     from app.updater import manifest as M
     from app.updater.staging import inspect_archive
@@ -168,7 +195,10 @@ def test_release_package_stages_and_verifies(tmp_path):
         json.loads((tmp_path / "update-manifest.json").read_text()))
     signature = (tmp_path / "update-manifest.sig").read_text().strip()
     package = tmp_path / manifest.package
-    M.verify_manifest_signature(manifest, signature, M.load_public_key_pem())
+    # Verify against the key that actually signed the manifest (a throwaway test key),
+    # so the check exercises the full sign -> stage -> verify pipeline without needing
+    # the production signing secret.
+    M.verify_manifest_signature(manifest, signature, public_pem)
     manifest.verify_package(package)
     assert inspect_archive(package)
 
