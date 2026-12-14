@@ -133,15 +133,16 @@ jobs:
           $size = (Get-Item $exe).Length
           Write-Host "EXE size: $size bytes"
           if ($size -lt 5MB) { throw "The EXE is implausibly small; the build is broken." }
-          # certifi (a hard dependency of httpx) ships a public CA bundle, cacert.pem. PyInstaller
-          # always bundles it into the distribution, and it is NOT a secret or user data, so it
-          # must not trip the leak check. Any other file with a sensitive extension is still
-          # rejected, preserving the guarantee that no key material or user data is shipped.
+          # certifi (a hard dependency of httpx) ships a public CA bundle at
+          # certifi/cacert.pem. PyInstaller bundles it into the distribution; it is NOT a secret
+          # or user data. Exempt only that package path (not any unrelated file with that name).
           $leaks = Get-ChildItem -Path "dist/ROHAN_DESKTOP_AI" -Recurse -File |
             Where-Object {
+              $isCertifiPublicBundle = $_.Name -eq 'cacert.pem' -and
+                $_.FullName -match '[\\/]certifi[\\/]cacert\.pem$'
               ($_.Extension -in '.db', '.sqlite', '.pem', '.key', '.sz', '.lzma' -or
                $_.Name -in '.env', 'app.db') -and
-              $_.Name -ne 'cacert.pem'
+              -not $isCertifiPublicBundle
             }
           if ($leaks) {
             $leaks | ForEach-Object { Write-Warning "Leaked file: $($_.FullName)" }
