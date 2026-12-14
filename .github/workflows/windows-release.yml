@@ -177,7 +177,11 @@ jobs:
             "--repository", "${{ github.repository }}",
             "--min-version", "0.1.0"
           )
-          if ($keyPath) { $args += @("--key", $keyPath) }
+          # When the signing key secret is absent (e.g. pull-request / validation builds) the
+          # manifest is intentionally unsigned. Pass --allow-unsigned so build_release.py exits
+          # 0 instead of 1; a real signing failure (key present but signing broken) is still
+          # caught by the check below.
+          if ($keyPath) { $args += @("--key", $keyPath) } else { $args += "--allow-unsigned" }
           python @args
           if ($LASTEXITCODE -ne 0 -and "${{ secrets.UPDATE_SIGNING_KEY }}" -ne "") {
             throw "Release asset generation failed."
