@@ -28,6 +28,11 @@ def test_release_workflow_builds_and_publishes_installer_and_keeps_updater_zip()
     # Preserve the ZIP contract used by the in-app updater.
     assert "ROHAN_DESKTOP_AI-${{ steps.meta.outputs.version }}-windows-x64.zip" in text
     assert "actions/upload-artifact@v4" in text
+    # Keep artifact payloads rooted at their files: the publisher reads update-manifest.json
+    # from its artifact root, and the installer artifact should expose Setup.exe at its root.
+    assert 'path: release-assets/*' in text
+    assert 'path: installer-artifact/*' in text
+    assert 'Copy-Item $installer, $checksum -Destination "installer-artifact/"' in text
 
 
 def test_user_docs_make_setup_exe_the_normal_install_path():
