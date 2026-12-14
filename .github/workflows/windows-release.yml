@@ -133,10 +133,21 @@ jobs:
           $size = (Get-Item $exe).Length
           Write-Host "EXE size: $size bytes"
           if ($size -lt 5MB) { throw "The EXE is implausibly small; the build is broken." }
+          # certifi (a hard dependency of httpx) ships a public CA bundle at
+          # certifi/cacert.pem. PyInstaller bundles it into the distribution; it is NOT a secret
+          # or user data. Exempt only that package path (not any unrelated file with that name).
           $leaks = Get-ChildItem -Path "dist/ROHAN_DESKTOP_AI" -Recurse -File |
-            Where-Object { $_.Extension -in '.db', '.sqlite', '.pem', '.key', '.sz', '.lzma' -or
-                           $_.Name -in '.env', 'app.db' }
-          if ($leaks) { throw "User data or key material found in the build output." }
+            Where-Object {
+              $isCertifiPublicBundle = $_.Name -eq 'cacert.pem' -and
+                $_.FullName -match '[\\/]certifi[\\/]cacert\.pem$'
+              ($_.Extension -in '.db', '.sqlite', '.pem', '.key', '.sz', '.lzma' -or
+               $_.Name -in '.env', 'app.db') -and
+              -not $isCertifiPublicBundle
+            }
+          if ($leaks) {
+            $leaks | ForEach-Object { Write-Warning "Leaked file: $($_.FullName)" }
+            throw "User data or key material found in the build output."
+          }
           # A real headless start proves the bundle imports its own dependencies.
           $env:QT_QPA_PLATFORM = "offscreen"
           $proc = Start-Process -FilePath $exe -PassThru -WindowStyle Hidden
@@ -158,7 +169,7 @@ jobs:
           } else {
             Write-Warning "UPDATE_SIGNING_KEY is not configured; the manifest will be unsigned."
           }
-          $args = @(
+          $releaseArgs = @(
             "scripts/build_release.py",
             "--version", "${{ steps.version.outputs.version }}",
             "--mode", "exe",
@@ -167,12 +178,16 @@ jobs:
             "--repository", "${{ github.repository }}",
             "--min-version", "0.1.0"
           )
-          if ($keyPath) { $args += @("--key", $keyPath) }
-          python @args
-          if ($LASTEXITCODE -ne 0 -and "${{ secrets.UPDATE_SIGNING_KEY }}" -ne "") {
-            throw "Release asset generation failed."
+          # When the signing key secret is absent (e.g. pull-request / validation builds) the
+          # manifest is intentionally unsigned. Pass --allow-unsigned so build_release.py exits
+          # 0 instead of 1. Keep this array separate from PowerShell's automatic $args variable.
+          if ($keyPath) { $releaseArgs += @("--key", $keyPath) } else { $releaseArgs += "--allow-unsigned" }
+          & python @releaseArgs
+          $buildExitCode = $LASTEXITCODE
+          if ($buildExitCode -ne 0) {
+            throw "Release asset generation failed with exit code $buildExitCode."
           }
-          Remove-Item $keyPath -ErrorAction SilentlyContinue
+          if ($keyPath) { Remove-Item $keyPath -ErrorAction SilentlyContinue }
 
       - name: Verify release version metadata
         shell: pwsh
