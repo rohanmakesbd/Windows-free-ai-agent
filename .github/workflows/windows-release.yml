@@ -4,7 +4,7 @@
 #   * Pull request        -> build + test + secret scan + packaging check. Never publishes.
 #   * Push of tag v*.*.*  -> the same, then publishes a Windows Setup.exe installer and the
 #                            updater ZIP; users need no Python installation.
-#   * Manual dispatch     -> build only, unless "publish" is ticked.
+#   * Manual dispatch     -> build and publish by default; untick "publish" for build-only validation.
 #
 # Safety posture:
 #   * Publishing is gated behind a tag or an explicit checkbox, and the `release` environment.
@@ -35,9 +35,9 @@ on:
         required: false
         default: ""
       publish:
-        description: "Publish a GitHub Release (maintainer only)"
+        description: "Publish a GitHub Release with the direct Setup.exe download (untick for build-only)"
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
@@ -55,12 +55,12 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
@@ -183,12 +183,15 @@ jobs:
 
       - name: Build release assets
         shell: pwsh
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
           $keyPath = ""
-          if ("${{ secrets.UPDATE_SIGNING_KEY }}" -ne "") {
+          if (-not [string]::IsNullOrEmpty($env:UPDATE_SIGNING_KEY)) {
             $keyPath = Join-Path $env:RUNNER_TEMP "update-signing-key.pem"
-            # Written with no BOM and never echoed.
-            [System.IO.File]::WriteAllText($keyPath, "${{ secrets.UPDATE_SIGNING_KEY }}")
+            # Pass the multiline secret through the environment, not PowerShell source text.
+            # Write it with no BOM; never echo it and remove the temporary file after signing.
+            [System.IO.File]::WriteAllText($keyPath, $env:UPDATE_SIGNING_KEY)
           } else {
             Write-Warning "UPDATE_SIGNING_KEY is not configured; the manifest will be unsigned."
           }
@@ -211,6 +214,7 @@ jobs:
             throw "Release asset generation failed with exit code $buildExitCode."
           }
           if ($keyPath) { Remove-Item $keyPath -ErrorAction SilentlyContinue }
+          $env:UPDATE_SIGNING_KEY = $null
 
       - name: Stage installer for artifact and release
         shell: pwsh
@@ -269,7 +273,7 @@ jobs:
           Copy-Item $installer, $checksum -Destination "installer-artifact/"
 
       - name: Upload verified release assets
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: rohan-desktop-ai-${{ steps.version.outputs.version }}-release-assets
           path: release-assets/*
@@ -277,7 +281,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload Windows installer for testing
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: rohan-desktop-ai-${{ steps.version.outputs.version }}-windows-installer
           path: installer-artifact/*
@@ -296,7 +300,7 @@ jobs:
     environment: release
     steps:
       - name: Download the verified artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: rohan-desktop-ai-${{ needs.build.outputs.version }}-release-assets
           path: assets
@@ -361,3 +365,11 @@ jobs:
           $response = Invoke-WebRequest -Uri $url -Method Head -MaximumRedirection 5
           if ($response.StatusCode -ge 400) { throw "Windows installer is not downloadable." }
           Write-Host "Windows installer downloadable at $url"
+          $summary = @"
+          ## Windows installer ready
+
+          **[Download the Windows installer (.exe)]($url)** — no ZIP extraction required.
+
+          [Open this GitHub Release](https://github.com/${{ github.repository }}/releases/tag/${{ steps.meta.outputs.tag }}) to find the installer and its SHA-256 checksum.
+          "@
+          $summary | Add-Content -Path $env:GITHUB_STEP_SUMMARY
