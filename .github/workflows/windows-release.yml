@@ -2,8 +2,8 @@
 #
 # Triggers and behaviour:
 #   * Pull request        -> build + test + secret scan + packaging check. Never publishes.
-#   * Push of tag v*.*.*  -> the same, then publishes a GitHub Release with a downloadable
-#                            Windows ZIP so users need no Python installation.
+#   * Push of tag v*.*.*  -> the same, then publishes a Windows Setup.exe installer and the
+#                            updater ZIP; users need no Python installation.
 #   * Manual dispatch     -> build only, unless "publish" is ticked.
 #
 # Safety posture:
@@ -25,6 +25,9 @@ on:
       - "tests/**"
       - "scripts/**"
       - ".github/workflows/windows-release.yml"
+      - "installer.iss"
+      - "README.md"
+      - "docs/INSTALLATION.md"
   workflow_dispatch:
     inputs:
       version:
@@ -158,6 +161,26 @@ jobs:
           Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
           Write-Host "The packaged application started successfully."
 
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup --yes --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup installation failed." }
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { throw "Inno Setup compiler was not installed at $iscc" }
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc "/DAppVersion=${{ steps.version.outputs.version }}" installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed to build the installer." }
+          $installer = "installer-output/ROHAN_DESKTOP_AI-${{ steps.version.outputs.version }}-Setup.exe"
+          if (-not (Test-Path $installer)) { throw "Installer output is missing: $installer" }
+          $size = (Get-Item $installer).Length
+          if ($size -lt 5MB) { throw "The installer is implausibly small ($size bytes)." }
+          Write-Host "Built Windows installer: $installer ($size bytes)"
+
       - name: Build release assets
         shell: pwsh
         run: |
@@ -189,6 +212,17 @@ jobs:
           }
           if ($keyPath) { Remove-Item $keyPath -ErrorAction SilentlyContinue }
 
+      - name: Stage installer for artifact and release
+        shell: pwsh
+        run: |
+          $installer = "installer-output/ROHAN_DESKTOP_AI-${{ steps.version.outputs.version }}-Setup.exe"
+          if (-not (Test-Path $installer)) { throw "The Windows installer is missing: $installer" }
+          Copy-Item $installer "release-assets/"
+          $name = Split-Path $installer -Leaf
+          $hash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name" | Set-Content -Path "release-assets/$name.sha256" -Encoding ascii
+          Write-Host "Staged installer and SHA-256 checksum: $name"
+
       - name: Verify release version metadata
         shell: pwsh
         run: |
@@ -200,6 +234,13 @@ jobs:
           }
           if ($manifest.package -ne "ROHAN_DESKTOP_AI-${{ steps.version.outputs.version }}-windows-x64.zip") {
             throw "The asset filename does not embed the build version."
+          }
+          $installer = "release-assets/ROHAN_DESKTOP_AI-${{ steps.version.outputs.version }}-Setup.exe"
+          if (-not (Test-Path $installer)) { throw "The user-facing Windows installer is missing." }
+          $installerHash = (Get-FileHash $installer -Algorithm SHA256).Hash.ToLower()
+          $checksumLine = (Get-Content "$installer.sha256" -Raw).Trim()
+          if (-not $checksumLine.StartsWith($installerHash)) {
+            throw "The installer SHA-256 file does not match the installer."
           }
 
       - name: Verify the generated assets
@@ -216,13 +257,23 @@ jobs:
             Write-Warning "No signature asset was produced."
           }
 
-      - name: Upload build artifacts
+      - name: Upload verified release assets
         uses: actions/upload-artifact@v4
         with:
-          name: rohan-desktop-ai-${{ steps.version.outputs.version }}-windows-x64
+          name: rohan-desktop-ai-${{ steps.version.outputs.version }}-release-assets
           path: |
             release-assets/*
             validation-reports/*
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Upload Windows installer for testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: rohan-desktop-ai-${{ steps.version.outputs.version }}-windows-installer
+          path: |
+            installer-output/ROHAN_DESKTOP_AI-${{ steps.version.outputs.version }}-Setup.exe
+            release-assets/ROHAN_DESKTOP_AI-${{ steps.version.outputs.version }}-Setup.exe.sha256
           retention-days: 30
           if-no-files-found: error
 
@@ -240,7 +291,7 @@ jobs:
       - name: Download the verified artifacts
         uses: actions/download-artifact@v4
         with:
-          name: rohan-desktop-ai-${{ needs.build.outputs.version }}-windows-x64
+          name: rohan-desktop-ai-${{ needs.build.outputs.version }}-release-assets
           path: assets
 
       - name: List what will be published
@@ -275,6 +326,8 @@ jobs:
         run: |
           # The asset list is explicit so a stray file can never be published by accident.
           $files = @(
+            "assets/ROHAN_DESKTOP_AI-${{ steps.meta.outputs.version }}-Setup.exe",
+            "assets/ROHAN_DESKTOP_AI-${{ steps.meta.outputs.version }}-Setup.exe.sha256",
             "assets/ROHAN_DESKTOP_AI-${{ steps.meta.outputs.version }}-windows-x64.zip",
             "assets/ROHAN_DESKTOP_AI-${{ steps.meta.outputs.version }}-windows-x64.zip.sha256",
             "assets/update-manifest.json",
@@ -296,8 +349,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release view "${{ steps.meta.outputs.tag }}" --json assets --jq '.assets[].name'
-          $zip = "ROHAN_DESKTOP_AI-${{ steps.meta.outputs.version }}-windows-x64.zip"
-          $url = "https://github.com/${{ github.repository }}/releases/download/${{ steps.meta.outputs.tag }}/$zip"
+          $installer = "ROHAN_DESKTOP_AI-${{ steps.meta.outputs.version }}-Setup.exe"
+          $url = "https://github.com/${{ github.repository }}/releases/download/${{ steps.meta.outputs.tag }}/$installer"
           $response = Invoke-WebRequest -Uri $url -Method Head -MaximumRedirection 5
-          if ($response.StatusCode -ge 400) { throw "Published asset is not downloadable." }
-          Write-Host "Downloadable at $url"
+          if ($response.StatusCode -ge 400) { throw "Windows installer is not downloadable." }
+          Write-Host "Windows installer downloadable at $url"

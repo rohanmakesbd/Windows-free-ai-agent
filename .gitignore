@@ -47,6 +47,7 @@ dist/
 /ROHAN_DESKTOP_AI-*.zip.sha256
 handoff/
 release-assets/
+installer-output/
 validation-reports/
 .update-rollback/
 *.whl

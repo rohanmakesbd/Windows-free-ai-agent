@@ -1,10 +1,26 @@
 # Installation (Windows 11)
 
-## 1. Prerequisites
+## Install the Windows app (recommended)
 
-- Windows 11 (x64), with permission to install apps for your user.
+Download `ROHAN_DESKTOP_AI-<version>-Setup.exe` from the repository's GitHub Releases page and
+run it. The installer sets up the app for the current Windows user, creates a Start menu shortcut,
+and offers an optional desktop shortcut. No Python or Git installation is needed. Verify the
+installer against its adjacent `.sha256` file before running it.
+
+The `ROHAN_DESKTOP_AI-<version>-windows-x64.zip` release asset is for the updater and advanced
+portable/manual use. A ZIP shown under GitHub Actions artifacts is an artifact-download wrapper;
+it is not the Windows installer. For a normal install, use the `.exe` Setup asset attached to a
+published GitHub Release.
+
+## Developer/source installation
+
+The remaining steps are for running from source, not required to install the packaged app.
+
+### Prerequisites
+
+- Windows 11 (x64).
 - Python 3.11 or 3.12 from <https://www.python.org/downloads/windows/>. Tick *py launcher*.
-- Git (only if you intend to clone/update; the handoff ZIP needs no Git).
+- Git (only if you intend to clone/update; a source ZIP needs no Git).
 
 Verify:
 
@@ -12,21 +28,21 @@ Verify:
 py -3.11 --version
 ```
 
-## 2. Install from the handoff ZIP
+### Install from a source handoff ZIP
 
 ```powershell
-# After receiving ROHAN_DESKTOP_AI-<version>.zip and its .sha256:
+# After receiving the source ZIP and its .sha256:
 Get-FileHash .\ROHAN_DESKTOP_AI-0.1.0-rc1.zip -Algorithm SHA256
 # Compare the printed hash with the .sha256 file before extracting.
 Expand-Archive .\ROHAN_DESKTOP_AI-0.1.0-rc1.zip -DestinationPath .
 cd .\ROHAN_DESKTOP_AI-0.1.0-rc1
 ```
 
-The archive contains source, tests, docs, requirements, build scripts, and the validation
+The source archive contains source, tests, docs, requirements, build scripts, and the validation
 checklist. It contains no Git history, virtual environment, database, log, cache, model, or key.
 If `Get-FileHash` and the checksum file disagree, stop and request a fresh ZIP.
 
-## 3. Create the environment
+### Create the environment
 
 ```powershell
 py -3.11 -m venv .venv
