@@ -93,7 +93,7 @@ def test_private_key_is_not_inside_the_handoff_zip():
 def test_release_package_builder_excludes_the_vault(tmp_path):
     result = subprocess.run(
         [__import__("sys").executable, "scripts/build_release.py", "--version", "0.7.7",
-         "--mode", "source", "--out", str(tmp_path)],
+         "--mode", "source", "--allow-unsigned", "--out", str(tmp_path)],
         cwd=ROOT, capture_output=True, text=True, timeout=180)
     assert result.returncode == 0, result.stderr
     package = next(tmp_path.glob("*windows-x64.zip"))
