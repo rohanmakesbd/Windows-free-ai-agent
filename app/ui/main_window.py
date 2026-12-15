@@ -22,11 +22,12 @@ from datetime import datetime
 from app.utils.paths import data_dir
 from app import version as app_version
 from app.updater import UpdateEngine, running_mode
+from app.ui.window_geometry import DEFAULT_WINDOW_SIZE, MIN_WINDOW_SIZE, resolve_geometry
 
 _QT_IMPORT_ERROR=None
 try:
- from PySide6.QtCore import QThread, Signal, QObject, Qt
- from PySide6.QtGui import QPixmap
+ from PySide6.QtCore import QThread, Signal, QObject, Qt, QSettings, QRect
+ from PySide6.QtGui import QPixmap, QGuiApplication
  from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QHBoxLayout,QVBoxLayout,QListWidget,QStackedWidget,QLabel,QPushButton,QLineEdit,QTextEdit,QComboBox,QMessageBox,QInputDialog,QListWidgetItem,QFileDialog,QCheckBox)
 except ImportError as exc:
  QMainWindow=None
@@ -89,18 +90,86 @@ if QMainWindow:
     except Empty:break
     if pending_event:pending_response["error"]="Browser service is shutting down"; pending_event.set()
 
+ def _wrapped_label(text):
+  # Long explanatory labels must wrap.  An unwrapped QLabel reports its
+  # full single-line text width as its minimum width, and the widest page
+  # in the QStackedWidget then forces the whole window wider than half a
+  # typical screen -- which is why Windows Snap used to maximise instead.
+  label=QLabel(text); label.setWordWrap(True); return label
+
  class MainWindow(QMainWindow):
   def __init__(self):
    super().__init__(); self.db=Database();
    try:stored_apps=json.loads(self.db.setting("allowed_apps","{}"))
    except (ValueError,TypeError):stored_apps={}
-   self.application_launcher=ApplicationLauncher(stored_apps if isinstance(stored_apps,dict) else {}); self.window_manager=WindowManager(); self.task_events=TaskEventBridge(self); self.task_events.changed.connect(self.on_task_changed); self.task_manager=TaskManager(self.db,on_update=self.task_events.changed.emit); self._workers=[]; self._listen_cancel=Event(); self._speak_cancel=Event(); self.voice_engine=OfflineVoice(); self.browser_thread=BrowserThread(); self._update_engine=None; self._update_cancel=Event(); self.setWindowTitle("ROHAN DESKTOP AI"); self.resize(1050,700)
+   self.application_launcher=ApplicationLauncher(stored_apps if isinstance(stored_apps,dict) else {}); self.window_manager=WindowManager(); self.task_events=TaskEventBridge(self); self.task_events.changed.connect(self.on_task_changed); self.task_manager=TaskManager(self.db,on_update=self.task_events.changed.emit); self._workers=[]; self._listen_cancel=Event(); self._speak_cancel=Event(); self.voice_engine=OfflineVoice(); self.browser_thread=BrowserThread(); self._update_engine=None; self._update_cancel=Event(); self.setWindowTitle("ROHAN DESKTOP AI"); self.setMinimumSize(MIN_WINDOW_SIZE[0],MIN_WINDOW_SIZE[1])
+   # No blind resize here: the size/position is chosen once, after every
+   # page is built, by _restore_window_geometry() (real screen geometry,
+   # saved-geometry validation, centred default).  Resizing before the
+   # layouts exist let the widest page dictate the window size at show().
    self.setStyleSheet("QMainWindow,QWidget{background:#111827;color:#e5e7eb;font:14px 'Segoe UI'} QListWidget{background:#0b1220;border:0;padding:8px} QListWidget::item{padding:12px;border-radius:6px} QListWidget::item:selected{background:#2563eb} QPushButton{background:#2563eb;border:0;padding:9px 14px;border-radius:6px} QLineEdit,QTextEdit,QComboBox{background:#1f2937;border:1px solid #374151;padding:8px;border-radius:5px}")
    root=QHBoxLayout(); shell=QWidget(); shell.setLayout(root); self.setCentralWidget(shell)
    self.nav=QListWidget(); self.nav.setFixedWidth(190); self.pages=QStackedWidget(); root.addWidget(self.nav); root.addWidget(self.pages,1)
    for name,builder in [("Dashboard",self.dashboard),("AI Chat",self.chat),("API Manager",self.api_manager),("Models",self.models),("Tasks",self.tasks),("Permissions",self.permissions),("Voice",self.voice),("Desktop Control",self.desktop),("Browser",self.browser),("Update Center",self.update_center),("History & Settings",self.settings)]:
     self.nav.addItem(name); self.pages.addWidget(builder())
    self.nav.currentRowChanged.connect(self.pages.setCurrentIndex); self.nav.setCurrentRow(0)
+   self._restore_window_geometry()
+  def _window_settings(self):
+   # One QSettings location for the saved main-window geometry/state.
+   # It holds only the window rectangle/state -- never user data or keys.
+   return QSettings("RohanMakesBD", "ROHAN DESKTOP AI")
+  def _available_screen_rects(self):
+   # Available geometry (screen minus taskbar/dock) of every connected
+   # screen as plain (x, y, width, height) tuples, primary screen first.
+   screens=QGuiApplication.screens()
+   primary=QGuiApplication.primaryScreen()
+   ordered=([primary] if primary is not None else [])+[s for s in screens if s is not primary]
+   rects=[]
+   for screen in ordered:
+    if screen is None: continue
+    geometry=screen.availableGeometry(); rects.append((geometry.x(),geometry.y(),geometry.width(),geometry.height()))
+   return rects
+  def _restore_window_geometry(self):
+   """
+   Choose the startup size/position before the window is shown.
+
+   If geometry saved on a previous close still fits a currently connected
+   screen it is kept exactly as the user left it (including a maximised
+   or snapped-half-screen rectangle).  If it is stale -- a different
+   monitor, a changed resolution/scaling, or a corrupt value -- it is
+   NOT applied blindly: the pure helpers in app.ui.window_geometry clamp
+   it back on-screen, or fall back to a centred default on the primary
+   screen.  Either way the title bar is always on-screen at launch.
+   """
+   self.setMinimumSize(MIN_WINDOW_SIZE[0],MIN_WINDOW_SIZE[1])
+   rects=self._available_screen_rects()
+   if not rects:
+    self.resize(MIN_WINDOW_SIZE[0],MIN_WINDOW_SIZE[1]); return
+   saved_rect=None; restored=False
+   try:
+    saved=self._window_settings().value("mainWindowGeometry")
+    if saved:
+     restored=self.restoreGeometry(saved)
+     if restored:
+      frame=self.frameGeometry(); saved_rect=(frame.x(),frame.y(),frame.width(),frame.height())
+   except Exception:
+    restored=False; saved_rect=None
+   resolved=resolve_geometry(saved_rect,rects,minimum=MIN_WINDOW_SIZE,preferred=DEFAULT_WINDOW_SIZE)
+   if not restored or resolved!=saved_rect:
+    # Drop any stale maximised/minimised state carried in the saved blob
+    # so the corrected rectangle is what actually appears.
+    self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMaximized & ~Qt.WindowState.WindowMinimized)
+    self.setGeometry(QRect(*resolved))
+   elif self.isMinimized():
+    self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
+  def _save_window_geometry(self):
+   # Best-effort only: a settings failure must never block closing the app.
+   # The blob saved here is validated against the screens connected at the
+   # next launch before it is applied (see _restore_window_geometry).
+   try:
+    settings=self._window_settings(); settings.setValue("mainWindowGeometry",self.saveGeometry()); settings.sync()
+   except Exception:
+    pass
   def start_worker(self, callback, on_done, on_error):
    worker=Worker(callback); self._workers.append(worker)
    worker.done.connect(on_done); worker.failed.connect(on_error)
@@ -118,7 +187,7 @@ if QMainWindow:
   def api_manager(self):
    w,l=self.page("Provider API Manager"); self.provider=QComboBox(); self.provider.addItems(CONFIGS); l.addWidget(self.provider)
    l.addWidget(QLabel("Credential vault: "+CredentialManager.describe_backend()))
-   add=QPushButton("Add / replace API key"); rem=QPushButton("Remove API key"); test=QPushButton("Test connection"); usage=QPushButton("Refresh local usage totals"); self.usage_status=QLabel("Successful requests are counted locally. Provider-reported tokens and rough estimates are kept separate."); status=QLabel("Credentials are stored only in the OS credential vault. Provider free quotas/charges vary; verify the provider's current terms before use.")
+   add=QPushButton("Add / replace API key"); rem=QPushButton("Remove API key"); test=QPushButton("Test connection"); usage=QPushButton("Refresh local usage totals"); self.usage_status=_wrapped_label("Successful requests are counted locally. Provider-reported tokens and rough estimates are kept separate."); status=_wrapped_label("Credentials are stored only in the OS credential vault. Provider free quotas/charges vary; verify the provider's current terms before use.")
    l.addWidget(add); l.addWidget(rem); l.addWidget(test); l.addWidget(status); l.addWidget(usage); l.addWidget(self.usage_status); self.refresh_usage()
    add.clicked.connect(lambda:self.add_key(status)); rem.clicked.connect(lambda:self.remove_key(status)); test.clicked.connect(lambda:self.test_provider(status)); usage.clicked.connect(self.refresh_usage)
    return w
@@ -138,8 +207,8 @@ if QMainWindow:
    name=self.provider.currentText(); status.setText("Testing model-list endpoint…")
    self.start_worker(lambda:", ".join(AIEngine(CredentialManager(),name).list_models()[:8]) or "Connected; provider returned no models",lambda x:status.setText("Connection successful. Models: "+x),lambda x:status.setText("Connection failed: "+x))
   def models(self):
-   w,l=self.page("Model Manager"); l.addWidget(QLabel("Model catalog comes from selected provider API; chosen model stored locally.")); self.model_provider=QComboBox(); self.model_provider.addItems(CONFIGS); l.addWidget(self.model_provider)
-   self.model_status=QLabel("No model list loaded this session. Default: "+self.db.setting("default_provider","Groq")+" / "+(self.db.setting("default_model","") or "(provider default)")); l.addWidget(self.model_status)
+   w,l=self.page("Model Manager"); l.addWidget(_wrapped_label("Model catalog comes from selected provider API; chosen model stored locally.")); self.model_provider=QComboBox(); self.model_provider.addItems(CONFIGS); l.addWidget(self.model_provider)
+   self.model_status=_wrapped_label("No model list loaded this session. Default: "+self.db.setting("default_provider","Groq")+" / "+(self.db.setting("default_model","") or "(provider default)")); l.addWidget(self.model_status)
    btn=QPushButton("Fetch models"); self.model_list=QListWidget(); save=QPushButton("Set selected default")
    l.addWidget(btn); l.addWidget(self.model_list); l.addWidget(save)
    btn.clicked.connect(self.fetch_models); save.clicked.connect(self.save_model); return w
@@ -158,9 +227,9 @@ if QMainWindow:
     provider=self.model_provider.currentText(); self.db.set_setting("default_model",item.text()); self.db.set_setting("default_provider",provider)
     self.model_status.setText(f"Saved default: {provider} / {item.text()}")
   def chat(self):
-   w,l=self.page("AI Chat"); l.addWidget(QLabel("Privacy: when you send, your prompt and recent conversation context go to the selected AI provider over HTTPS. No local files are attached automatically.")); self.chatlog=QTextEdit(); self.chatlog.setReadOnly(True); self.chat_input=QLineEdit(); self.chat_input.setPlaceholderText("বাংলা বা English-এ লিখুন…")
+   w,l=self.page("AI Chat"); l.addWidget(_wrapped_label("Privacy: when you send, your prompt and recent conversation context go to the selected AI provider over HTTPS. No local files are attached automatically.")); self.chatlog=QTextEdit(); self.chatlog.setReadOnly(True); self.chat_input=QLineEdit(); self.chat_input.setPlaceholderText("বাংলা বা English-এ লিখুন…")
    send=QPushButton("Send chat"); plan=QPushButton("Plan local actions…"); self.plan_button=plan; clear=QPushButton("Clear conversation history"); l.addWidget(self.chatlog,1); l.addWidget(self.chat_input); l.addWidget(send); l.addWidget(plan); l.addWidget(clear)
-   self.chat_status=QLabel(""); l.addWidget(self.chat_status); send.clicked.connect(self.send_chat); plan.clicked.connect(self.plan_command); self.chat_input.returnPressed.connect(self.send_chat); clear.clicked.connect(self.confirm_clear_history)
+   self.chat_status=_wrapped_label(""); l.addWidget(self.chat_status); send.clicked.connect(self.send_chat); plan.clicked.connect(self.plan_command); self.chat_input.returnPressed.connect(self.send_chat); clear.clicked.connect(self.confirm_clear_history)
    for m in self.db.messages(): self.chatlog.append(m["role"].title()+": "+m["content"])
    return w
   def send_chat(self):
@@ -414,7 +483,7 @@ if QMainWindow:
     item=next((t for t in self.task_manager.snapshot() if t["id"]==task_id),None)
     self.statusBar().showMessage(f"Task {status}: {item['title'] if item else task_id}",10000)
   def tasks(self):
-   w,l=self.page("Task Manager"); l.addWidget(QLabel("Local task history. Only application-owned, permission-checked actions may be submitted; AI text is never executed."))
+   w,l=self.page("Task Manager"); l.addWidget(_wrapped_label("Local task history. Only application-owned, permission-checked actions may be submitted; AI text is never executed."))
    self.task_list=QListWidget(); self.task_details=QTextEdit(); self.task_details.setReadOnly(True); refresh=QPushButton("Refresh task history"); cancel=QPushButton("Cancel selected running task"); pause=QPushButton("Pause selected task"); resume=QPushButton("Resume selected task"); emergency=QPushButton("EMERGENCY STOP · cancel active tasks and close isolated browser")
    l.addWidget(emergency); l.addWidget(refresh); l.addWidget(self.task_list,1); l.addWidget(QLabel("Selected task result/details (local only)")); l.addWidget(self.task_details); l.addWidget(cancel); l.addWidget(pause); l.addWidget(resume)
    self.task_list.currentItemChanged.connect(self.show_task_details); refresh.clicked.connect(self.refresh_tasks); cancel.clicked.connect(self.cancel_selected_task); pause.clicked.connect(lambda:self.task_action("pause")); resume.clicked.connect(lambda:self.task_action("resume")); emergency.clicked.connect(self.emergency_stop); self.refresh_tasks(); return w
@@ -464,9 +533,13 @@ if QMainWindow:
     self.browser_thread.stop_requested.set(); self.browser_thread.commands.put(("shutdown","",None,None))
     if not self.browser_thread.wait(20000):
      self.statusBar().showMessage("Browser is still shutting down; close again after it exits."); event.ignore(); return
+   # Only reached when the window really is closing (the ignore() paths
+   # above return first), so the size/position saved here is the user's
+   # actual last window, maximised/snapped state included.
+   self._save_window_geometry()
    event.accept()
   def permissions(self):
-   w,l=self.page("Permission Center"); l.addWidget(QLabel("Every approved action is specific to that action and target. No blanket grants.")); self.permission_log=QListWidget(); refresh=QPushButton("Refresh local permission log"); l.addWidget(refresh); l.addWidget(self.permission_log); refresh.clicked.connect(self.refresh_permissions); self.refresh_permissions(); return w
+   w,l=self.page("Permission Center"); l.addWidget(_wrapped_label("Every approved action is specific to that action and target. No blanket grants.")); self.permission_log=QListWidget(); refresh=QPushButton("Refresh local permission log"); l.addWidget(refresh); l.addWidget(self.permission_log); refresh.clicked.connect(self.refresh_permissions); self.refresh_permissions(); return w
   def approve_action(self,action,target,risk):
    detail=f"Action: {action}\nTarget: {target}\nRisk level: {risk.name}\n\nThis approval applies only to this single operation."
    box=QMessageBox(self); box.setWindowTitle("Approval required"); box.setTextFormat(Qt.TextFormat.PlainText); box.setText(detail)
@@ -477,11 +550,11 @@ if QMainWindow:
    with self.db.connect() as conn: rows=conn.execute("SELECT action,decision,created_at FROM permission_logs ORDER BY id DESC LIMIT 100").fetchall()
    for row in rows:self.permission_log.addItem(f"{row['created_at']} · {row['decision'].upper()} · {row['action']}")
   def voice(self):
-   w,l=self.page("Offline Voice Assistant"); l.addWidget(QLabel("Microphone is never opened in the background. Press Listen to capture a short clip locally; audio/transcript are not sent to an API. Recognition language and quality depend on your chosen English/Bengali Vosk model.")); self.voice_status=QLabel("Idle · no microphone active"); l.addWidget(self.voice_status)
+   w,l=self.page("Offline Voice Assistant"); l.addWidget(_wrapped_label("Microphone is never opened in the background. Press Listen to capture a short clip locally; audio/transcript are not sent to an API. Recognition language and quality depend on your chosen English/Bengali Vosk model.")); self.voice_status=_wrapped_label("Idle · no microphone active"); l.addWidget(self.voice_status)
    self.mic_choice=QComboBox(); self.mic_choice.addItem("Default system microphone",None); refresh_mics=QPushButton("Refresh microphone devices"); model=QPushButton("Choose offline Vosk model folder…"); self.voice_model_status=QLabel("No model selected (default app data location will be checked)."); self.restore_voice_preferences()
    self.voice_mode=QComboBox(); self.voice_mode.addItem("After recognition: fill the chat box only","fill"); self.voice_mode.addItem("After recognition: send as chat message","send"); self.voice_mode.addItem("After recognition: prepare local action plan (still needs review)","plan")
    self.voice_speak_replies=QCheckBox("Speak AI replies automatically with local system TTS")
-   l.addWidget(QLabel("Spoken-command follow-up (chat send/plan sends text to the selected AI provider; plan actions still need per-action approval)")); l.addWidget(self.voice_mode); l.addWidget(self.voice_speak_replies)
+   l.addWidget(_wrapped_label("Spoken-command follow-up (chat send/plan sends text to the selected AI provider; plan actions still need per-action approval)")); l.addWidget(self.voice_mode); l.addWidget(self.voice_speak_replies)
    listen=QPushButton("Start listening (up to 7 seconds)"); stop=QPushButton("Stop listening"); speak=QPushButton("Speak selected chat response"); stop_speech=QPushButton("Stop speaking")
    l.addWidget(self.mic_choice); l.addWidget(refresh_mics); l.addWidget(model); l.addWidget(self.voice_model_status); l.addWidget(listen); l.addWidget(stop); l.addWidget(speak); l.addWidget(stop_speech)
    self.mic_choice.currentIndexChanged.connect(self.save_microphone_choice); listen.clicked.connect(self.start_listening); stop.clicked.connect(self.stop_listening); speak.clicked.connect(self.speak_selected); stop_speech.clicked.connect(self.stop_speaking); refresh_mics.clicked.connect(self.refresh_microphones); model.clicked.connect(self.choose_voice_model); return w
@@ -543,14 +616,14 @@ if QMainWindow:
   def stop_speaking(self):
    self._speak_cancel.set(); self.voice_status.setText("Stopping speech at the next sentence/chunk boundary…")
   def desktop(self):
-   w,l=self.page("Desktop Control"); l.addWidget(QLabel("Windows operations are restricted to user-selected allowlisted apps/windows. Input and close actions need per-action approval; no shell execution."))
-   detect=QPushButton("Detect installed apps"); add=QPushButton("Add executable to launch allowlist…"); remove=QPushButton("Remove selected allowlisted app"); launch=QPushButton("Launch selected allowlisted app (approval)"); self.allowed_app_list=QListWidget(); self.detected_app_list=QListWidget(); self.desktop_status=QLabel("Windows-only controls require Windows and optional pywin32/PyAutoGUI.")
+   w,l=self.page("Desktop Control"); l.addWidget(_wrapped_label("Windows operations are restricted to user-selected allowlisted apps/windows. Input and close actions need per-action approval; no shell execution."))
+   detect=QPushButton("Detect installed apps"); add=QPushButton("Add executable to launch allowlist…"); remove=QPushButton("Remove selected allowlisted app"); launch=QPushButton("Launch selected allowlisted app (approval)"); self.allowed_app_list=QListWidget(); self.detected_app_list=QListWidget(); self.desktop_status=_wrapped_label("Windows-only controls require Windows and optional pywin32/PyAutoGUI.")
    l.addWidget(detect); l.addWidget(self.detected_app_list); l.addWidget(add); l.addWidget(remove); l.addWidget(self.allowed_app_list); l.addWidget(launch)
    detect.clicked.connect(self.detect_apps); add.clicked.connect(self.add_allowed_app); remove.clicked.connect(self.remove_allowed_app); launch.clicked.connect(self.launch_allowed_app); self.refresh_allowed_apps()
    self.windows_list=QListWidget(); refresh_windows=QPushButton("Refresh visible windows"); focus=QPushButton("Focus selected window (approval)"); close=QPushButton("Request close selected window (approval)"); shortcut=QPushButton("Send safe keyboard shortcut (approval)"); type_button=QPushButton("Type approved text into active window…"); click=QPushButton("Click at current pointer location (approval)"); move=QPushButton("Move pointer to entered coordinates (approval)")
    l.addWidget(QLabel("Windows")); l.addWidget(refresh_windows); l.addWidget(self.windows_list); l.addWidget(focus); l.addWidget(close); l.addWidget(shortcut); l.addWidget(type_button); l.addWidget(click); l.addWidget(move)
    refresh_windows.clicked.connect(self.refresh_windows); focus.clicked.connect(lambda:self.window_action("focus")); close.clicked.connect(lambda:self.window_action("close")); shortcut.clicked.connect(self.send_shortcut); type_button.clicked.connect(self.type_approved_text); click.clicked.connect(self.click_current_pointer); move.clicked.connect(self.move_pointer)
-   folder=QPushButton("Create folder (approval required)"); capture=QPushButton("Capture desktop screenshot locally"); self.screenshot_status=QLabel(""); self.screenshot_preview=QLabel("No screenshot captured"); self.screenshot_preview.setMinimumHeight(100); self.screenshot_preview.setMaximumHeight(300); self.screenshot_preview.setScaledContents(True)
+   folder=QPushButton("Create folder (approval required)"); capture=QPushButton("Capture desktop screenshot locally"); self.screenshot_status=_wrapped_label(""); self.screenshot_preview=QLabel("No screenshot captured"); self.screenshot_preview.setMinimumHeight(100); self.screenshot_preview.setMaximumHeight(300); self.screenshot_preview.setScaledContents(True)
    l.addWidget(folder); l.addWidget(capture); l.addWidget(self.screenshot_status); l.addWidget(self.screenshot_preview,1); folder.clicked.connect(self.create_folder); capture.clicked.connect(self.capture_screenshot); return w
   def persist_app_allowlist(self):
    self.db.set_setting("allowed_apps",json.dumps({name:str(path) for name,path in self.application_launcher.list_allowed().items()}))
@@ -691,8 +764,8 @@ if QMainWindow:
     QMessageBox.information(self,"Created",f"Folder created:\n{target}")
    except Exception as exc:QMessageBox.warning(self,"Could not create folder",str(exc))
   def browser(self):
-   w,l=self.page("Isolated Browser"); l.addWidget(QLabel("Launch is explicit and uses an application-owned profile, not your default Chrome profile. Page text stays local unless you manually paste it into AI chat. Websites are untrusted; sign-in and security challenges remain manual."))
-   self.browser_url=QLineEdit(); self.browser_url.setPlaceholderText("https://example.com"); self.browser_status=QLabel("Browser not launched"); self.browser_text=QTextEdit(); self.browser_text.setReadOnly(True)
+   w,l=self.page("Isolated Browser"); l.addWidget(_wrapped_label("Launch is explicit and uses an application-owned profile, not your default Chrome profile. Page text stays local unless you manually paste it into AI chat. Websites are untrusted; sign-in and security challenges remain manual."))
+   self.browser_url=QLineEdit(); self.browser_url.setPlaceholderText("https://example.com"); self.browser_status=_wrapped_label("Browser not launched"); self.browser_text=QTextEdit(); self.browser_text.setReadOnly(True)
    launch=QPushButton("Launch isolated browser"); navigate=QPushButton("Open URL"); read=QPushButton("Read page text locally")
    l.addWidget(launch); l.addWidget(self.browser_url); l.addWidget(navigate); l.addWidget(read); l.addWidget(self.browser_status); l.addWidget(self.browser_text,1)
    self.browser_thread.status.connect(self.browser_update); self.browser_thread.failed.connect(self.browser_error)
@@ -711,7 +784,7 @@ if QMainWindow:
   def update_center(self):
    w,l=self.page("Update Center")
    l.addWidget(QLabel(f"Installed version {app_version.APP_VERSION} · {running_mode()} mode"))
-   l.addWidget(QLabel("Updates come from the project's public GitHub Releases using the GitHub REST API. No browser is opened, and no GitHub account is needed."))
+   l.addWidget(_wrapped_label("Updates come from the project's public GitHub Releases using the GitHub REST API. No browser is opened, and no GitHub account is needed."))
    self.update_status=QLabel("No update check has run in this session.")
    self.update_status.setWordWrap(True); l.addWidget(self.update_status)
    self.update_notes=QTextEdit(); self.update_notes.setReadOnly(True); self.update_notes.setPlaceholderText("Release notes appear here after a check."); l.addWidget(self.update_notes,1)
@@ -788,9 +861,9 @@ if QMainWindow:
   def cancel_update(self):
    self._update_cancel.set(); self.update_progress.setText("Cancelling after the current step…")
   def settings(self):
-   w,l=self.page("Local Settings & Data"); l.addWidget(QLabel("Application data is stored locally under the OS user-data directory. No cloud backup."))
-   self.language_choice=QComboBox(); self.language_choice.addItems(["English","বাংলা"]); self.language_choice.setCurrentText(self.db.setting("language","English")); l.addWidget(QLabel("Preferred language (saved; full UI translation is not yet available)")); l.addWidget(self.language_choice)
-   save=QPushButton("Save language preference"); clear=QPushButton("Clear conversation history"); clear_tasks=QPushButton("Clear task history"); backup=QPushButton("Create local database backup…"); restore=QPushButton("Restore database backup…"); self.settings_status=QLabel("")
+   w,l=self.page("Local Settings & Data"); l.addWidget(_wrapped_label("Application data is stored locally under the OS user-data directory. No cloud backup."))
+   self.language_choice=QComboBox(); self.language_choice.addItems(["English","বাংলা"]); self.language_choice.setCurrentText(self.db.setting("language","English")); l.addWidget(_wrapped_label("Preferred language (saved; full UI translation is not yet available)")); l.addWidget(self.language_choice)
+   save=QPushButton("Save language preference"); clear=QPushButton("Clear conversation history"); clear_tasks=QPushButton("Clear task history"); backup=QPushButton("Create local database backup…"); restore=QPushButton("Restore database backup…"); self.settings_status=_wrapped_label("")
    for control in (save,clear,clear_tasks,backup,restore,self.settings_status):l.addWidget(control)
    save.clicked.connect(lambda:self.db.set_setting("language",self.language_choice.currentText()))
    clear.clicked.connect(self.confirm_clear_history); clear_tasks.clicked.connect(self.confirm_clear_tasks); backup.clicked.connect(self.create_backup); restore.clicked.connect(self.restore_backup)
