@@ -12,11 +12,22 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 with tempfile.TemporaryDirectory(prefix="rohan-ai-smoke-") as temp_data:
     os.environ["LOCALAPPDATA"] = temp_data
+    from PySide6.QtCore import QSettings
     from PySide6.QtWidgets import QApplication
     from app.ui.main_window import MainWindow
     app=QApplication.instance() or QApplication(sys.argv)
     window=MainWindow()
-    assert window.pages.count()==10, f"Expected ten navigation pages, got {window.pages.count()}"
+    assert window.pages.count()==11, f"Expected eleven navigation pages, got {window.pages.count()}"
+    # Startup geometry: small enough to snap to half the screen, and placed
+    # so its centre (and therefore its title bar) is on a connected screen.
+    assert window.minimumSize().width()==640 and window.minimumSize().height()==480, (
+        f"Expected a 640x480 minimum window size, got {window.minimumSize().width()}x{window.minimumSize().height()}")
+    screens=app.screens() or [app.primaryScreen()]
+    frame=window.frameGeometry()
+    assert any(screen.availableGeometry().contains(frame.center()) for screen in screens), (
+        f"Window centre {frame.center()} is off-screen: {frame}")
+    assert any(screen.availableGeometry().intersects(frame) for screen in screens), (
+        f"Window {frame} does not intersect any screen")
     window.nav.setCurrentRow(1)
     assert window.pages.currentIndex()==1
     pages={window.nav.item(i).text():window.pages.widget(i) for i in range(window.nav.count())}
@@ -43,4 +54,8 @@ with tempfile.TemporaryDirectory(prefix="rohan-ai-smoke-") as temp_data:
             print("window identity verified:", identity.describe())
     window.close()
     app.processEvents()
+    # Closing must persist the window geometry for the next launch (the
+    # value is validated against the connected screens on restore).
+    saved_geometry=QSettings("RohanMakesBD", "ROHAN DESKTOP AI").value("mainWindowGeometry")
+    assert saved_geometry, "Window geometry was not saved on close"
 print("PASS: Windows Qt window created, all pages built, credential vault active, window identity checked, shutdown completed")
