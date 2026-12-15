@@ -60,10 +60,8 @@ folder if you prefer a USB stick). Credentials never touch that folder.
 
 ### Built-in updater
 Checks the project's public GitHub Releases through the GitHub REST API — no browser, no account,
-no token. It checks shortly after startup and can also be run from Update Center. A newer version
-is shown to you, but installation and restart always require your confirmation. Updates are verified
-against a signed manifest and a SHA-256, staged safely, and protected by an automatic pre-update
-backup with rollback on failure.
+no token. Updates are verified against a signed manifest and a SHA-256, staged safely, and
+protected by an automatic pre-update backup with rollback on failure.
 
 ---
 

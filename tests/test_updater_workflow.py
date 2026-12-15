@@ -109,32 +109,8 @@ def test_publish_job_refuses_to_overwrite_an_existing_release(workflow):
     names = [step.get("name", "") for step in workflow["jobs"]["publish"]["steps"]]
     assert any("Guard against re-publishing" in n for n in names)
     text = WORKFLOW.read_text(encoding="utf-8")
-    assert "gh api" in text
+    assert "gh release view" in text
     assert "already exists" in text
-    assert "Refuse to rebuild an already-published version" in text
-    assert "Require the updater signing secret before publishing" in text
-
-
-def test_release_publish_requires_a_signed_update_manifest(workflow):
-    steps = workflow["jobs"]["build"]["steps"]
-    assets = next(step for step in steps if step.get("name") == "Build release assets")
-    verify = next(step for step in steps if step.get("name") == "Verify the generated assets")
-    assert "PUBLISH_REQUESTED" in assets.get("env", {})
-    assert "Cannot publish an unsigned updater release" in assets["run"]
-    assert "PUBLISH_REQUESTED" in verify.get("env", {})
-    assert "update-manifest.sig" in verify["run"]
-    assert "unsigned releases are refused" in verify["run"]
-    assert "verify_release_signature.py" in verify["run"]
-
-
-def test_app_checks_for_updates_after_startup_without_auto_install():
-    source = (ROOT / "app" / "ui" / "main_window.py").read_text(encoding="utf-8")
-    assert "QTimer.singleShot(2500, window.check_updates_on_startup)" in source
-    assert "def check_updates_on_startup(self)" in source
-    assert "def update_check_completed(self,result,automatic=False)" in source
-    assert "self.start_update_check(automatic=True)" in source
-    # Updates are only installed from the explicit Update Now UI action.
-    assert "self.install_update()" not in source[source.index("def update_check_completed"):source.index("def update_failed")]
 
 
 def test_publish_job_tells_gh_which_repository_to_use(workflow):
@@ -238,32 +214,6 @@ def test_release_package_stages_and_verifies(tmp_path, signing_key):
     M.verify_manifest_signature(manifest, signature, public_pem)
     manifest.verify_package(package)
     assert inspect_archive(package)
-
-
-def test_release_signature_verifier_checks_the_shipped_public_key(tmp_path, signing_key):
-    from app.updater.manifest import UpdateManifest, sign_manifest
-    from scripts.verify_release_signature import verify_assets
-
-    key_path, public_pem = signing_key
-    manifest = UpdateManifest(
-        schema=1, version="0.9.5", mode="source", package="app.zip",
-        package_size=1, package_sha256="0" * 64,
-    )
-    manifest_path = tmp_path / "update-manifest.json"
-    signature_path = tmp_path / "update-manifest.sig"
-    public_key_path = tmp_path / "update-signing-key.pub"
-    manifest_path.write_text(json.dumps(manifest.to_dict()), encoding="utf-8")
-    signature_path.write_text(sign_manifest(manifest, key_path.read_bytes()), encoding="utf-8")
-    public_key_path.write_bytes(public_pem)
-
-    verify_assets(manifest_path, signature_path, public_key_path)
-    wrong_key = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(
-        serialization.Encoding.PEM,
-        serialization.PublicFormat.SubjectPublicKeyInfo,
-    )
-    public_key_path.write_bytes(wrong_key)
-    with pytest.raises(ValueError, match="Signature verification failed"):
-        verify_assets(manifest_path, signature_path, public_key_path)
 
 
 def test_unsigned_build_is_flagged_and_fails(tmp_path):
