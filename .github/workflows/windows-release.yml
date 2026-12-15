@@ -324,11 +324,14 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # A tag push can be retried; never silently overwrite a published release.
-          $existing = gh release view "${{ steps.meta.outputs.tag }}" --json tagName 2>$null
-          if ($LASTEXITCODE -eq 0 -and $existing) {
+          # Query the release list (a successful request even when the list is empty) rather than
+          # `gh release view`, whose expected 404 is a non-zero native-command failure in pwsh.
+          $releaseTags = @(gh api "repos/${{ github.repository }}/releases?per_page=100" --paginate --jq '.[].tag_name')
+          if ($LASTEXITCODE -ne 0) { throw "Could not list existing GitHub releases." }
+          if ($releaseTags -contains "${{ steps.meta.outputs.tag }}") {
             throw "Release ${{ steps.meta.outputs.tag }} already exists. Delete it or bump the version."
           }
-          Write-Host "Tag ${{ steps.meta.outputs.tag }} is free; continuing."
+          Write-Host "Release ${{ steps.meta.outputs.tag }} does not exist; continuing."
 
       - name: Publish the GitHub Release
         shell: pwsh
