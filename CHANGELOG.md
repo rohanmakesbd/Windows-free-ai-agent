@@ -3,6 +3,20 @@
 All notable changes to ROHAN DESKTOP AI. Versions follow [Semantic Versioning](https://semver.org/).
 The version in `app/version.py` is the single source of truth for every other version reference.
 
+## [0.1.1] — 2026-12-15
+
+### Fixed
+
+- The Windows Release workflow's publish job had no checkout, so `gh release create` could not
+  tell which repository to use and failed with "fatal: not a git repository", leaving no
+  Setup.exe on the Releases page.
+- The Windows installer's GitHub Actions artifact downloaded zipped; it now uploads unzipped so
+  it downloads as a plain `.exe`.
+- The main window opened oversized and partly off-screen (title bar unreachable until dragged),
+  and snapping it to half the screen maximised it instead. Startup geometry is now validated
+  against the connected screens and the window has a 640x480 minimum size so half-screen snapping
+  works.
+
 ## [0.1.0] — 2026-12-13
 
 First release candidate. Not yet validated on Windows 11, and no release has been published.
