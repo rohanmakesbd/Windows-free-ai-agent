@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 INSTALLER = ROOT / "installer.iss"
 WORKFLOW = ROOT / ".github" / "workflows" / "windows-release.yml"
@@ -33,12 +35,10 @@ def test_release_workflow_builds_and_publishes_installer_and_keeps_updater_zip()
     assert text.count("actions/upload-artifact@v7") == 2
     assert "actions/download-artifact@v8" in text
     assert "actions/upload-artifact@v4" not in text
-    # Keep artifact payloads rooted at their files: the publisher reads update-manifest.json
-    # from its artifact root, and the installer artifact should expose Setup.exe at its root.
+    # Keep the release payload rooted at its files: the publisher reads update-manifest.json
+    # from its artifact root.
     assert 'path: release-assets/*' in text
-    assert 'path: installer-artifact/*' in text
-    assert 'Copy-Item $installer, $checksum -Destination "installer-artifact/"' in text
-    # Artifacts are ZIP-wrapped by GitHub, so publishing a release is the direct-download path.
+    # A published release is the normal download path for users, so publishing is on by default.
     assert 'default: true' in text
     assert '[Download the Windows installer (.exe)]($url)' in text
     assert 'UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}' in text
@@ -52,10 +52,20 @@ def test_release_workflow_builds_and_publishes_installer_and_keeps_updater_zip()
     assert 'gh release view "${{ steps.meta.outputs.tag }}"' not in guard
 
 
+def test_installer_artifact_downloads_as_a_plain_exe_not_a_zip():
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["build"]["steps"]
+    upload = next(s for s in steps if s.get("name") == "Upload Windows installer for testing")
+    # upload-artifact zips its payload unless archive is false, which accepts exactly one file.
+    assert upload["with"]["archive"] is False
+    assert upload["with"]["path"] == (
+        "installer-output/ROHAN_DESKTOP_AI-${{ steps.version.outputs.version }}-Setup.exe"
+    )
+
+
 def test_user_docs_make_setup_exe_the_normal_install_path():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     installation = (ROOT / "docs" / "INSTALLATION.md").read_text(encoding="utf-8")
     assert "ROHAN_DESKTOP_AI-<version>-Setup.exe" in readme
     assert "Double-click the `Setup.exe`" in readme
     assert "Download `ROHAN_DESKTOP_AI-<version>-Setup.exe`" in installation
-    assert "always ZIP-wrapped by GitHub" in installation
+    assert "downloads as a plain `.exe`" in installation
