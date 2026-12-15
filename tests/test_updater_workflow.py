@@ -113,6 +113,19 @@ def test_publish_job_refuses_to_overwrite_an_existing_release(workflow):
     assert "already exists" in text
 
 
+def test_publish_job_tells_gh_which_repository_to_use(workflow):
+    """The publish job has no checkout, so `gh release` cannot read the repository from git.
+
+    Without GH_REPO it stops with "fatal: not a git repository" and no release is created.
+    """
+    job = workflow["jobs"]["publish"]
+    gh_steps = [step for step in job["steps"] if "gh release" in step.get("run", "")]
+    assert gh_steps
+    for step in gh_steps:
+        env = {**job.get("env", {}), **step.get("env", {})}
+        assert env.get("GH_REPO") == "${{ github.repository }}", step["name"]
+
+
 def test_publish_job_verifies_the_download_works(workflow):
     names = [step.get("name", "") for step in workflow["jobs"]["publish"]["steps"]]
     assert any("Confirm the download is reachable" in n for n in names)

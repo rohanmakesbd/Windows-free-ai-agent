@@ -261,17 +261,6 @@ jobs:
             Write-Warning "No signature asset was produced."
           }
 
-      - name: Stage Windows installer artifact
-        shell: pwsh
-        run: |
-          $installer = "installer-output/ROHAN_DESKTOP_AI-${{ steps.version.outputs.version }}-Setup.exe"
-          $checksum = "release-assets/ROHAN_DESKTOP_AI-${{ steps.version.outputs.version }}-Setup.exe.sha256"
-          if (-not (Test-Path $installer) -or -not (Test-Path $checksum)) {
-            throw "Installer or checksum is missing before artifact upload."
-          }
-          New-Item -ItemType Directory -Path "installer-artifact" -Force | Out-Null
-          Copy-Item $installer, $checksum -Destination "installer-artifact/"
-
       - name: Upload verified release assets
         uses: actions/upload-artifact@v7
         with:
@@ -283,8 +272,10 @@ jobs:
       - name: Upload Windows installer for testing
         uses: actions/upload-artifact@v7
         with:
-          name: rohan-desktop-ai-${{ steps.version.outputs.version }}-windows-installer
-          path: installer-artifact/*
+          # archive: false downloads as the .exe itself instead of a ZIP. It takes exactly one
+          # file and names the artifact after it; the checksum is in the release assets.
+          path: installer-output/ROHAN_DESKTOP_AI-${{ steps.version.outputs.version }}-Setup.exe
+          archive: false
           retention-days: 30
           if-no-files-found: error
 
@@ -298,6 +289,10 @@ jobs:
     permissions:
       contents: write
     environment: release
+    env:
+      # This job has no checkout, so `gh` cannot work the repository out from git. Without this,
+      # `gh release` stops with "fatal: not a git repository".
+      GH_REPO: ${{ github.repository }}
     steps:
       - name: Download the verified artifacts
         uses: actions/download-artifact@v8

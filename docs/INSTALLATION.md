@@ -11,7 +11,8 @@ The `ROHAN_DESKTOP_AI-<version>-windows-x64.zip` release asset is for the update
 portable/manual use. From **Actions → Windows Release**, the manual-dispatch publish option is
 checked by default. A successful publish creates a GitHub Release, and the run summary links
 directly to its `.exe` Setup asset. Download that asset for installation; no ZIP extraction is
-needed. The separate GitHub Actions **artifact** download is always ZIP-wrapped by GitHub and is
+needed. The GitHub Actions **artifact** named `ROHAN_DESKTOP_AI-<version>-Setup.exe` also
+downloads as a plain `.exe`, but it needs a GitHub sign-in, expires after 30 days, and is
 intended for test builds, not normal installation.
 
 ## Developer/source installation
