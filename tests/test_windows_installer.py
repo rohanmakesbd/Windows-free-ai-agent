@@ -44,6 +44,12 @@ def test_release_workflow_builds_and_publishes_installer_and_keeps_updater_zip()
     assert 'UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}' in text
     assert '[System.IO.File]::WriteAllText($keyPath, $env:UPDATE_SIGNING_KEY)' in text
     assert '[System.IO.File]::WriteAllText($keyPath, "${{ secrets.UPDATE_SIGNING_KEY }}")' not in text
+    # Empty release lists are valid API responses; do not use `gh release view`'s expected 404.
+    assert 'gh api "repos/${{ github.repository }}/releases?per_page=100" --paginate --jq' in text
+    guard = text.split("- name: Guard against re-publishing an existing release", 1)[1].split(
+        "- name: Publish the GitHub Release", 1
+    )[0]
+    assert 'gh release view "${{ steps.meta.outputs.tag }}"' not in guard
 
 
 def test_user_docs_make_setup_exe_the_normal_install_path():
