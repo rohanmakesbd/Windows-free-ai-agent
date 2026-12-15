@@ -11,6 +11,8 @@ Installed version: `app/version.py` → `APP_VERSION`.
 
 | Step | Detail |
 |---|---|
+| When | Once shortly after startup, or on demand from **Update Center → Check for updates** |
+| Install consent | The app only notifies about a newer version; the user must choose **Update now** and confirm. No automatic install/restart. |
 | Endpoint | `GET https://api.github.com/repos/<owner>/<repo>/releases/latest` |
 | Repository | Read from `git remote get-url origin`, else `ROHAN_UPDATE_REPO`, else the built-in default |
 | Auth | **None.** The repository is public; the app never asks for a GitHub token |
@@ -141,7 +143,10 @@ It refuses a non-SemVer version and writes the five assets. **It never uploads a
 | Manual dispatch | Build-only unless you tick `publish` |
 
 The key is written to a temp file from the secret, used, and deleted. It is never printed, never
-uploaded as an artifact, and never cached.
+uploaded as an artifact, and never cached. A publish-triggered run now fails closed unless
+`UPDATE_SIGNING_KEY` is configured and produces `update-manifest.sig`; unsigned artifacts remain
+available only for non-publishing validation builds. Publishing an existing tag/version is refused;
+bump `app/version.py` and create a new tag instead.
 
 **Publishing a tag** creates the GitHub Release automatically, so users can download a
 ready-to-run Windows build from the Releases page:
