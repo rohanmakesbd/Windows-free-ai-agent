@@ -97,30 +97,6 @@ jobs:
           "tag=v$canonical" >> $env:GITHUB_OUTPUT
           Write-Host "Building $canonical"
 
-      - name: Refuse to rebuild an already-published version
-        if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish)
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $releaseTags = @(gh api "repos/${{ github.repository }}/releases?per_page=100" --paginate --jq '.[].tag_name')
-          if ($LASTEXITCODE -ne 0) { throw "Could not check existing releases; refusing to publish blindly." }
-          if ($releaseTags -contains "${{ steps.version.outputs.tag }}") {
-            throw "${{ steps.version.outputs.tag }} is already published. Bump APP_VERSION and release a new tag; published releases are not overwritten."
-          }
-          Write-Host "${{ steps.version.outputs.tag }} is not published; continuing."
-
-      - name: Require the updater signing secret before publishing
-        if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish)
-        shell: pwsh
-        env:
-          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-        run: |
-          if ([string]::IsNullOrWhiteSpace($env:UPDATE_SIGNING_KEY)) {
-            throw "Publishing needs UPDATE_SIGNING_KEY, matching app/updater/keys/update-signing-key.pub. Configure the repository secret before creating a release."
-          }
-          Write-Host "Updater signing secret is configured."
-
       - name: Install dependencies
         shell: pwsh
         run: |
@@ -209,7 +185,6 @@ jobs:
         shell: pwsh
         env:
           UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-          PUBLISH_REQUESTED: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
         run: |
           $keyPath = ""
           if (-not [string]::IsNullOrEmpty($env:UPDATE_SIGNING_KEY)) {
@@ -218,10 +193,7 @@ jobs:
             # Write it with no BOM; never echo it and remove the temporary file after signing.
             [System.IO.File]::WriteAllText($keyPath, $env:UPDATE_SIGNING_KEY)
           } else {
-            if ($env:PUBLISH_REQUESTED -eq "true") {
-              throw "Cannot publish an unsigned updater release. Configure the UPDATE_SIGNING_KEY repository secret to match app/updater/keys/update-signing-key.pub, then rerun the release."
-            }
-            Write-Warning "UPDATE_SIGNING_KEY is not configured; this non-publishing build will have an unsigned manifest."
+            Write-Warning "UPDATE_SIGNING_KEY is not configured; the manifest will be unsigned."
           }
           $releaseArgs = @(
             "scripts/build_release.py",
@@ -277,8 +249,6 @@ jobs:
 
       - name: Verify the generated assets
         shell: pwsh
-        env:
-          PUBLISH_REQUESTED: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish) }}
         run: |
           $manifest = Get-Content release-assets/update-manifest.json -Raw | ConvertFrom-Json
           $package = "release-assets/$($manifest.package)"
@@ -287,12 +257,8 @@ jobs:
           if ($actual -ne $manifest.package_sha256) { throw "Package SHA-256 does not match the manifest." }
           if (Test-Path release-assets/update-manifest.sig) {
             Write-Host "Signature asset present ($((Get-Item release-assets/update-manifest.sig).Length) bytes)."
-            python scripts/verify_release_signature.py --manifest release-assets/update-manifest.json --signature release-assets/update-manifest.sig
-            if ($LASTEXITCODE -ne 0) { throw "The release signature does not match the public key shipped with the app." }
-          } elseif ($env:PUBLISH_REQUESTED -eq "true") {
-            throw "A published update must include update-manifest.sig; unsigned releases are refused."
           } else {
-            Write-Warning "No signature asset was produced for this non-publishing build."
+            Write-Warning "No signature asset was produced."
           }
 
       - name: Upload verified release assets

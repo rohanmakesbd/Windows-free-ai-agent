@@ -26,7 +26,7 @@ from app.ui.window_geometry import DEFAULT_WINDOW_SIZE, MIN_WINDOW_SIZE, resolve
 
 _QT_IMPORT_ERROR=None
 try:
- from PySide6.QtCore import QThread, Signal, QObject, Qt, QSettings, QRect, QTimer
+ from PySide6.QtCore import QThread, Signal, QObject, Qt, QSettings, QRect
  from PySide6.QtGui import QPixmap, QGuiApplication
  from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QHBoxLayout,QVBoxLayout,QListWidget,QStackedWidget,QLabel,QPushButton,QLineEdit,QTextEdit,QComboBox,QMessageBox,QInputDialog,QListWidgetItem,QFileDialog,QCheckBox)
 except ImportError as exc:
@@ -810,32 +810,14 @@ if QMainWindow:
      allow_unsigned=self.db.setting("allow_unsigned_updates","0")=="1",
      report=self.update_stage_event)
    return self._update_engine
-  def start_update_check(self, force=False, automatic=False):
+  def start_update_check(self, force=False):
    engine=self._update_engine_instance()
    engine.allow_unsigned=self.db.setting("allow_unsigned_updates","0")=="1"
    if hasattr(self,"update_status"):self.update_status.setText("Checking GitHub Releases…")
-   if not automatic and self.nav.currentItem() and self.nav.currentItem().text()!="Update Center":
+   if self.nav.currentItem() and self.nav.currentItem().text()!="Update Center":
     self.pages.setCurrentIndex(next(i for i in range(self.nav.count()) if self.nav.item(i).text()=="Update Center"))
-   self.start_worker(
-    lambda:engine.check(force=force),
-    lambda result:self.update_check_completed(result, automatic),
-    lambda e:self.update_failed(str(e)))
-  def check_updates_on_startup(self):
-   """Check quietly after the main window is visible; never install without consent."""
-   self.start_update_check(automatic=True)
-  def update_check_completed(self,result,automatic=False):
-   self.show_update_result(result)
-   if automatic and result.has_update:
-    answer=QMessageBox.question(
-     self,"Update available",
-     f"ROHAN DESKTOP AI {result.latest.version} is available "
-     f"(installed: {result.current_version}). Open the Update Center to review it?",
-     QMessageBox.Yes|QMessageBox.No,QMessageBox.Yes)
-    if answer==QMessageBox.Yes:
-     for index in range(self.nav.count()):
-      if self.nav.item(index).text()=="Update Center":
-       self.nav.setCurrentRow(index)
-       break
+   self.start_worker(lambda:engine.check(force=force),self.update_checked_noop,lambda e:self.update_failed(str(e)))
+  def update_checked_noop(self,result):pass
   def update_stage_event(self,stage):
    # Called from a worker thread; the signal hop keeps Qt single-threaded.
    try:self.task_events.changed.emit("update:"+stage.icon()+" "+stage.name, stage.detail[:300])
@@ -921,8 +903,4 @@ def launch():
   return 2
  app=QApplication(sys.argv)
  from app.utils.logging_setup import configure_logging
- configure_logging(); window=MainWindow(); window.show()
- # Delay network I/O until the UI is visible. The check is throttled/cached by the updater;
- # applying any available update still requires the user's explicit action in Update Center.
- QTimer.singleShot(2500, window.check_updates_on_startup)
- return app.exec()
+ configure_logging(); window=MainWindow(); window.show(); return app.exec()
