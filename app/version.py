@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass
 from functools import total_ordering
 
-APP_VERSION = "0.1.0"
+APP_VERSION = "0.1.1"
 _PRERELEASE_RANK = {"alpha": 0, "a": 0, "beta": 1, "b": 1, "rc": 2, "pre": 2, "preview": 2}
 
 

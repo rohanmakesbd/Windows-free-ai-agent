@@ -39,9 +39,14 @@ def test_build_metadata_is_ignored_for_ordering():
 
 
 def test_is_newer_uses_the_running_version_by_default():
-    assert V.is_newer("0.1.1") is True
-    assert V.is_newer("0.1.0") is False
-    assert V.is_newer("0.0.9") is False
+    # Derive candidates from the running version rather than hard-coding a literal, so this
+    # test does not silently start asserting the wrong thing on every version bump.
+    running = V.current()
+    newer = f"{running.major}.{running.minor}.{running.patch + 1}"
+    older = f"{running.major}.{running.minor}.{max(running.patch - 1, 0)}"
+    assert V.is_newer(newer) is True
+    assert V.is_newer(V.APP_VERSION) is False
+    assert V.is_newer(older) is False
 
 
 def test_unparseable_candidate_is_never_an_update():
