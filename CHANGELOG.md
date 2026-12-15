@@ -3,6 +3,14 @@
 All notable changes to ROHAN DESKTOP AI. Versions follow [Semantic Versioning](https://semver.org/).
 The version in `app/version.py` is the single source of truth for every other version reference.
 
+## [Unreleased]
+
+### Fixed
+- The app now checks GitHub Releases shortly after startup and alerts the user when a newer
+  version is available; it never installs or restarts without explicit user action.
+- Release publishing now refuses already-published versions before spending time on a build and
+  refuses unsigned manifests or signatures that do not match the app's bundled public key.
+
 ## [0.1.0] — 2026-12-13
 
 First release candidate. Not yet validated on Windows 11, and no release has been published.
