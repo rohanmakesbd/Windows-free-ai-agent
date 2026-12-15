@@ -83,11 +83,15 @@ protected by an automatic pre-update backup with rollback on failure.
    required.
 
 The `.zip` asset is retained for the built-in updater and portable/manual use; it is **not** the
-normal installer. Do not download the Actions artifact if you want the direct installer: GitHub
-wraps workflow artifacts in a ZIP. Download the named `...-Setup.exe` asset from a GitHub Release.
+normal installer. In **Actions → Windows Release**, the workflow-dispatch publish option is checked
+by default: the successful run publishes a GitHub Release with the named `...-Setup.exe` file and
+prints a direct installer link in the run summary. Download the `.exe` from that Release—no ZIP
+extraction is needed. GitHub's separate **workflow artifact** download is always ZIP-wrapped by
+GitHub and is intended for test builds, not normal installation.
 
-> If the Releases page has no Setup.exe yet, no installer release has been published. Use
-> [Running from source](#running-from-source) or wait for a versioned release.
+> If the Releases page has no Setup.exe yet, run **Windows Release** from Actions with **Publish a
+> GitHub Release** enabled, or wait for a version-tagged release. Use
+> [Running from source](#running-from-source) only if you intend to develop the app.
 
 ---
 

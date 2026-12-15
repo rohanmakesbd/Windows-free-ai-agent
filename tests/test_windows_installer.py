@@ -27,12 +27,23 @@ def test_release_workflow_builds_and_publishes_installer_and_keeps_updater_zip()
     assert "ROHAN_DESKTOP_AI-${{ steps.meta.outputs.version }}-Setup.exe" in text
     # Preserve the ZIP contract used by the in-app updater.
     assert "ROHAN_DESKTOP_AI-${{ steps.meta.outputs.version }}-windows-x64.zip" in text
-    assert "actions/upload-artifact@v4" in text
+    # Current major versions run on Node 24 and avoid the Node 20 deprecation warning.
+    assert "actions/checkout@v7" in text
+    assert "actions/setup-python@v7" in text
+    assert text.count("actions/upload-artifact@v7") == 2
+    assert "actions/download-artifact@v8" in text
+    assert "actions/upload-artifact@v4" not in text
     # Keep artifact payloads rooted at their files: the publisher reads update-manifest.json
     # from its artifact root, and the installer artifact should expose Setup.exe at its root.
     assert 'path: release-assets/*' in text
     assert 'path: installer-artifact/*' in text
     assert 'Copy-Item $installer, $checksum -Destination "installer-artifact/"' in text
+    # Artifacts are ZIP-wrapped by GitHub, so publishing a release is the direct-download path.
+    assert 'default: true' in text
+    assert '[Download the Windows installer (.exe)]($url)' in text
+    assert 'UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}' in text
+    assert '[System.IO.File]::WriteAllText($keyPath, $env:UPDATE_SIGNING_KEY)' in text
+    assert '[System.IO.File]::WriteAllText($keyPath, "${{ secrets.UPDATE_SIGNING_KEY }}")' not in text
 
 
 def test_user_docs_make_setup_exe_the_normal_install_path():
@@ -41,4 +52,4 @@ def test_user_docs_make_setup_exe_the_normal_install_path():
     assert "ROHAN_DESKTOP_AI-<version>-Setup.exe" in readme
     assert "Double-click the `Setup.exe`" in readme
     assert "Download `ROHAN_DESKTOP_AI-<version>-Setup.exe`" in installation
-    assert "artifact-download wrapper" in installation
+    assert "always ZIP-wrapped by GitHub" in installation

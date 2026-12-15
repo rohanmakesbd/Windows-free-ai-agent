@@ -8,9 +8,11 @@ and offers an optional desktop shortcut. No Python or Git installation is needed
 installer against its adjacent `.sha256` file before running it.
 
 The `ROHAN_DESKTOP_AI-<version>-windows-x64.zip` release asset is for the updater and advanced
-portable/manual use. A ZIP shown under GitHub Actions artifacts is an artifact-download wrapper;
-it is not the Windows installer. For a normal install, use the `.exe` Setup asset attached to a
-published GitHub Release.
+portable/manual use. From **Actions → Windows Release**, the manual-dispatch publish option is
+checked by default. A successful publish creates a GitHub Release, and the run summary links
+directly to its `.exe` Setup asset. Download that asset for installation; no ZIP extraction is
+needed. The separate GitHub Actions **artifact** download is always ZIP-wrapped by GitHub and is
+intended for test builds, not normal installation.
 
 ## Developer/source installation
 
