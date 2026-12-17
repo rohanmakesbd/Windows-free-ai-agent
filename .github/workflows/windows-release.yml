@@ -129,6 +129,10 @@ jobs:
             throw "The build did not produce ROHAN_DESKTOP_AI.exe"
           }
 
+      - name: Verify the update signing public key is bundled
+        shell: pwsh
+        run: python scripts/check_packaged_update_key.py --dist-dir dist/ROHAN_DESKTOP_AI
+
       - name: Validate the built package
         shell: pwsh
         run: |
