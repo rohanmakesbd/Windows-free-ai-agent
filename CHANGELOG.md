@@ -3,6 +3,12 @@
 All notable changes to ROHAN DESKTOP AI. Versions follow [Semantic Versioning](https://semver.org/).
 The version in `app/version.py` is the single source of truth for every other version reference.
 
+## [0.1.5] — 2026-12-17
+
+### Changed
+
+- Automatic version bump for changes merged to `main`.
+
 ## [0.1.4] — 2026-12-17
 
 ### Changed
