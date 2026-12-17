@@ -70,6 +70,13 @@ def test_chat_post_is_not_retried_on_ambiguous_rate_limit(monkeypatch):
  else:raise AssertionError('expected rate-limit error')
  assert client.calls==1 and sleeps==[]
 
+def test_model_catalog_excludes_audio_only_models():
+ class Listing:
+  def get(self,*args,**kwargs):
+   return httpx.Response(200,json={'data':[{'id':'llama-3.3-70b-versatile'},{'id':'whisper-large-v3-turbo'},{'id':'playai-tts'},{'id':'distil-whisper-large-v3-en'}]},request=httpx.Request('GET','https://unit.test/models'))
+ provider=Provider(ProviderConfig('test','https://unit.test/v1','https://unit.test/models','m'),lambda _:'key',Listing())
+ assert provider.models()==['llama-3.3-70b-versatile']
+
 def test_rate_limit_retry_honors_retry_after(monkeypatch):
  class Retrying:
   def __init__(self):self.calls=0

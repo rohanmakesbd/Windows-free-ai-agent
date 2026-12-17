@@ -58,6 +58,16 @@ class Provider:
                     time.sleep(0.5*(2**attempt)); continue
                 raise ProviderError("Provider connection failed after retries. Check network availability and try again.") from None
         raise ProviderError("Provider request failed after retry attempts.")
+    # Markers for models a provider's /models endpoint lists but that are not usable
+    # through /chat/completions (speech-to-text and text-to-speech models). Selecting
+    # one of these in the UI previously caused Groq/OpenRouter/Cerebras to reject the
+    # chat request with HTTP 400.
+    _NON_CHAT_MODEL_MARKERS = ("whisper", "tts")
+    @classmethod
+    def _is_chat_model(cls, model_id: str) -> bool:
+        lowered = model_id.lower()
+        return not any(marker in lowered for marker in cls._NON_CHAT_MODEL_MARKERS)
+
     def model_catalog(self):
         """Fetch model ids and preserve provider-supplied limit metadata for the UI."""
         response = self._request("get",self.config.models_url,headers=self._headers())
@@ -67,6 +77,8 @@ class Provider:
         catalog=[]
         for item in data:
             if not isinstance(item, dict) or not isinstance(item.get("id"),str) or not item.get("id"):
+                continue
+            if not self._is_chat_model(item["id"]):
                 continue
             # Keep only the provider's model record.  The caller formats a small, non-sensitive
             # subset of it for display; this lets Groq/OpenRouter/Cerebras expose context/tier data
