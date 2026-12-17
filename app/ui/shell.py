@@ -6,16 +6,18 @@ the older settings pages.  Everything here talks to the widgets in ``app.ui.comp
 from __future__ import annotations
 
 import getpass
+import json
 from datetime import datetime
 
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QInputDialog, QListWidgetItem, QMenu, QMessageBox, QScrollArea,
-                               QStackedWidget, QWidget)
+from PySide6.QtWidgets import (QFileDialog, QFrame, QHBoxLayout, QInputDialog, QListWidgetItem, QMenu, QMessageBox,
+                               QScrollArea, QStackedWidget, QWidget)
 
+from app.core.file_attachments import FileAttachment, build_attachment_prompt, extract_files
 from app.providers.catalog import CONFIGS
 from app.ui import strings, theme
-from app.ui.components import Toast
+from app.ui.components import ModelSwitcherPopover, Toast
 from app.ui.theme import icon
 
 NAV_KEY = Qt.ItemDataRole.UserRole   # every settings list item stores its page name here
@@ -100,11 +102,14 @@ class ShellMixin:
         page.composer.send.clicked.connect(self.submit_composer)
         page.composer.plus_clicked.connect(self.show_mode_menu)
         page.composer.mic_clicked.connect(self.toggle_listening)
+        page.composer.attachment_remove_requested.connect(self.remove_attachment)
         page.banner_button.clicked.connect(self.open_key_settings)
-        page.model_chip.clicked.connect(lambda: self.open_settings("Models"))
+        page.model_chip.clicked.connect(self.show_model_popover)
         page.transcript.speak_requested.connect(self.speak_text)
         self._provider_menu = QMenu(self)
         self._mode_menu = QMenu(self)
+        self._model_popover = ModelSwitcherPopover(self)
+        self._model_popover.model_selected.connect(self.switch_session_model)
         page.provider_chip.setMenu(self._provider_menu)
         page.mode_chip.setMenu(self._mode_menu)
         self.nav.setCurrentRow(self.nav_row(CHAT_PAGE))
@@ -199,6 +204,7 @@ class ShellMixin:
 
     def new_chat(self, stay_in_settings: bool = False) -> None:
         self.current_conversation_id = None
+        self.clear_attachments()
         self.transcript.clear()
         self.set_compose_mode("chat")
         self.chat_page.show_home()
@@ -288,7 +294,107 @@ class ShellMixin:
     def show_mode_menu(self) -> None:
         button = self.chat_page.composer.plus
         self._fill_mode_menu()
+        self._mode_menu.addSeparator()
+        attach = self._mode_menu.addAction(self.t("attach_file"))
+        attach.triggered.connect(self.attach_files)
         self._mode_menu.exec(button.mapToGlobal(QPoint(0, -self._mode_menu.sizeHint().height() - 6)))
+
+    # ------------------------------------------------------------ attachments
+    def attach_files(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            self.t("attach_file_title"),
+            "",
+            self.t("attach_file_filter"),
+        )
+        if not paths:
+            return
+        self.chat_status.setText(self.t("reading_files"))
+        self.start_worker(
+            lambda: json.dumps(extract_files(paths), ensure_ascii=False),
+            self.attachments_loaded,
+            self.attachments_failed,
+        )
+
+    def attachments_loaded(self, payload: str) -> None:
+        try:
+            result = json.loads(payload)
+            selected = [FileAttachment.from_dict(item) for item in result.get("attachments", [])]
+            errors = [str(error) for error in result.get("errors", [])]
+        except (TypeError, ValueError, KeyError) as exc:
+            self.attachments_failed(f"Attachment result could not be read: {type(exc).__name__}: {exc}")
+            return
+        existing = {attachment.path for attachment in self._attachments}
+        self._attachments.extend(attachment for attachment in selected if attachment.path not in existing)
+        self.chat_page.composer.set_attachments(self._attachments)
+        self.chat_status.setText("")
+        if errors:
+            self.notify(self.t("attachment_error", errors="\n".join(errors)), 12000)
+
+    def attachments_failed(self, error: str) -> None:
+        self.chat_status.setText("")
+        self.notify(self.t("attachment_error", errors=str(error)), 12000)
+
+    def remove_attachment(self, path: str) -> None:
+        self._attachments = [attachment for attachment in self._attachments if attachment.path != path]
+        self.chat_page.composer.set_attachments(self._attachments)
+
+    def clear_attachments(self) -> None:
+        self._attachments = []
+        if hasattr(self, "chat_page"):
+            self.chat_page.composer.set_attachments([])
+
+    def prompt_with_attachments(self, text: str) -> str:
+        return build_attachment_prompt(text, self._attachments)
+
+    # ---------------------------------------------------------- model picker
+    def active_model(self, provider: str | None = None) -> str:
+        name = provider or self.db.setting("default_provider", "Groq")
+        if name in self._session_models:
+            return self._session_models[name]
+        return self.db.setting("default_model", "") if name == self.db.setting("default_provider", "Groq") else ""
+
+    def show_model_popover(self) -> None:
+        provider = self.db.setting("default_provider", "Groq")
+        if provider not in CONFIGS:
+            provider = "Groq"
+        self._model_popover_provider = provider
+        self._model_popover.set_title(self.t("model_picker_title") + " · " + provider)
+        self._model_popover.set_status(self.t("model_loading"))
+        self._model_popover.clear_models()
+        self._model_popover.show_above(self.chat_page.model_chip)
+        cached = self._model_cache.get(provider)
+        if cached is not None:
+            self._show_model_catalog(cached, provider)
+            return
+        self.fetch_models(
+            provider=provider,
+            on_loaded=lambda catalog, selected_provider=provider: self._show_model_catalog(catalog, selected_provider),
+            on_failed=lambda error, selected_provider=provider: self._model_fetch_failed(error, selected_provider),
+        )
+
+    def _show_model_catalog(self, catalog, provider: str) -> None:
+        if not self._model_popover.isVisible():
+            return
+        if not catalog:
+            self._model_popover.set_status(self.t("model_no_models"))
+            self._model_popover.adjustSize()
+            return
+        self._model_popover.set_status("")
+        self._model_popover.set_models(catalog, self.active_model(provider))
+        self._model_popover.show_above(self.chat_page.model_chip)
+
+    def _model_fetch_failed(self, error: str, provider: str) -> None:
+        if self._model_popover.isVisible():
+            self._model_popover.set_status(self.t("model_fetch_failed", error=error))
+            self._model_popover.adjustSize()
+
+    def switch_session_model(self, model: str) -> None:
+        provider = getattr(self, "_model_popover_provider", None) or self.db.setting("default_provider", "Groq")
+        self._session_models[provider] = model
+        self._model_popover.close()
+        self.refresh_chat_chrome()
+        self.notify(self.t("model_switched", model=model), 4500)
 
     def refresh_chat_chrome(self) -> None:
         """Provider chip, model chip and the "add a key" banner follow the saved settings."""
@@ -296,7 +402,7 @@ class ShellMixin:
         name = name if name in CONFIGS else "Groq"
         page = self.chat_page
         page.provider_chip.setText(name)
-        page.model_chip.setText(self.db.setting("default_model", "") or self.t("default_model"))
+        page.model_chip.setText(self.active_model(name) or self.t("default_model"))
         self._provider_menu.clear()
         for provider in CONFIGS:
             state = self.t("key_ok") if self._credential_exists(provider) else self.t("key_none")
@@ -342,4 +448,8 @@ class ShellMixin:
         self.refresh_greeting()
         self.refresh_chat_list()
         self.refresh_chat_chrome()
+        if hasattr(self, "voice_install_button"):
+            self.voice_install_button.setText(self.t("voice_install_button"))
+            self.voice_install_details_toggle.setText(self.t("voice_install_hide_details" if self.voice_install_details_toggle.isChecked() else "voice_install_details"))
+            self.refresh_voice_dependency_card()
         self.chat_page.set_mode(self.compose_mode, self.t, self._listening)

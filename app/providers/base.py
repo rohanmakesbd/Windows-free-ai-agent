@@ -58,12 +58,24 @@ class Provider:
                     time.sleep(0.5*(2**attempt)); continue
                 raise ProviderError("Provider connection failed after retries. Check network availability and try again.") from None
         raise ProviderError("Provider request failed after retry attempts.")
-    def models(self):
+    def model_catalog(self):
+        """Fetch model ids and preserve provider-supplied limit metadata for the UI."""
         response = self._request("get",self.config.models_url,headers=self._headers())
         try: data=response.json().get("data",[])
         except (ValueError,AttributeError): raise ProviderError("Provider returned an invalid model-list response.") from None
         if not isinstance(data,list):raise ProviderError("Provider returned an invalid model-list response.")
-        return [item["id"] for item in data if isinstance(item, dict) and isinstance(item.get("id"),str) and item.get("id")]
+        catalog=[]
+        for item in data:
+            if not isinstance(item, dict) or not isinstance(item.get("id"),str) or not item.get("id"):
+                continue
+            # Keep only the provider's model record.  The caller formats a small, non-sensitive
+            # subset of it for display; this lets Groq/OpenRouter/Cerebras expose context/tier data
+            # when their model endpoint actually returns it without inventing limits.
+            catalog.append(dict(item))
+        return catalog
+    def models(self):
+        """Backward-compatible id-only model list used by existing callers."""
+        return [item["id"] for item in self.model_catalog()]
     def chat(self, messages, model=None, temperature=0.2):
         selected=model or self.config.default_model
         if not selected: raise ProviderError("No model selected. Fetch the provider's live model list and select a model first.")

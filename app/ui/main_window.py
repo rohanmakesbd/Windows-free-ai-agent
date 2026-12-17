@@ -4,14 +4,20 @@ from app.database.db_manager import Database
 from app.security.credential_manager import CredentialManager
 from app.core.ai_engine import AIEngine, SYSTEM
 from app.core.usage import rough_token_estimate
-from app.providers.catalog import CONFIGS
+from app.providers.catalog import CONFIGS, model_description, model_limit_text
 from app.core.task_manager import TaskManager
 from app.core.command_parser import parse_plan
 from app.core.task_executor import TaskExecutor
 from app.core.window_binding import bind_window_actions, make_window_preconditions, WINDOW_TOOLS
 from app.security.permissions import PermissionEngine, Risk
 from app.automation.file_manager import SafeFileManager
-from app.voice.voice_manager import OfflineVoice
+from app.voice.voice_manager import (
+    OfflineVoice,
+    install_voice_dependencies as install_voice_packages,
+    voice_dependencies_available,
+    voice_dependency_status,
+    refresh_voice_dependencies,
+)
 from threading import Event
 from queue import Queue, Empty
 from app.automation.browser import BrowserAutomation
@@ -29,7 +35,7 @@ _QT_IMPORT_ERROR=None
 try:
  from PySide6.QtCore import QThread, Signal, QObject, Qt, QSettings, QRect
  from PySide6.QtGui import QPixmap, QGuiApplication
- from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QListWidget,QStackedWidget,QLabel,QPushButton,QLineEdit,QTextEdit,QComboBox,QMessageBox,QInputDialog,QListWidgetItem,QFileDialog,QCheckBox)
+ from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QHBoxLayout,QListWidget,QStackedWidget,QLabel,QPushButton,QLineEdit,QTextEdit,QComboBox,QMessageBox,QInputDialog,QListWidgetItem,QFileDialog,QCheckBox,QFrame,QProgressBar,QToolButton)
 except ImportError as exc:
  QMainWindow=None
  _QT_IMPORT_ERROR=str(exc)
@@ -112,7 +118,7 @@ if QMainWindow:
    # saved-geometry validation, centred default).  Resizing before the
    # layouts exist let the widest page dictate the window size at show().
    theme.install(QApplication.instance()); self.setWindowIcon(theme.app_icon())
-   self.lang=strings.language_code(self.db.setting("language",strings.DEFAULT_LANGUAGE_SETTING)); self.current_conversation_id=None; self.compose_mode="chat"; self._chat_busy=False; self._pending_conversation=None; self._pending_provider=""; self._listening=False
+   self.lang=strings.language_code(self.db.setting("language",strings.DEFAULT_LANGUAGE_SETTING)); self.current_conversation_id=None; self.compose_mode="chat"; self._chat_busy=False; self._pending_conversation=None; self._pending_provider=""; self._listening=False; self._attachments=[]; self._model_cache={}; self._session_models={}
    self.sidebar=Sidebar(); self.settings_nav=SettingsNav(); self.nav=self.settings_nav.nav; self.pages=QStackedWidget(); self.assemble_shell()
    # "AI Chat" is the chat screen itself (page 1, hidden from the settings list); every other page is a settings section.
    for name,builder in [("Dashboard",self.dashboard),("AI Chat",self.chat),("API Manager",self.api_manager),("Models",self.models),("Tasks",self.tasks),("Permissions",self.permissions),("Voice",self.voice),("Desktop Control",self.desktop),("Browser",self.browser),("Update Center",self.update_center),("History & Settings",self.settings)]:
@@ -217,19 +223,45 @@ if QMainWindow:
    btn=QPushButton("Fetch models"); self.model_list=QListWidget(); save=QPushButton("Set selected default")
    l.addWidget(btn); l.addWidget(self.model_list); l.addWidget(save)
    btn.clicked.connect(self.fetch_models); save.clicked.connect(self.save_model); return w
-  def fetch_models(self):
-   name=self.model_provider.currentText(); self.model_status.setText(f"Fetching model list from {name}…")
-   self.start_worker(lambda:"\n".join(AIEngine(CredentialManager(),name).list_models()),lambda text:self.models_loaded(text,name),lambda e:self.model_failed(e,name))
-  def models_loaded(self,text,provider):
-   self.model_list.clear(); self.model_list.addItems(text.splitlines())
-   self.model_status.setText(f"{provider}: {self.model_list.count()} model(s) returned. Provider list may change; not a free-tier guarantee." if text else f"{provider} returned no models.")
+  def _normalise_model_catalog(self,payload):
+   """Turn the shared fetch result into the small safe shape used by both model UIs."""
+   try:raw=json.loads(payload) if isinstance(payload,str) else payload
+   except (TypeError,ValueError):raw=[]
+   if not isinstance(raw,list):raw=[]
+   catalog=[]
+   for item in raw:
+    if isinstance(item,str):item={"id":item}
+    if not isinstance(item,dict) or not isinstance(item.get("id"),str) or not item.get("id"):continue
+    model_id=item["id"]
+    catalog.append({"id":model_id,"description":model_description(model_id),"limit":model_limit_text(item)})
+   return catalog
+  def fetch_models(self,provider=None,on_loaded=None,on_failed=None):
+   """The single model-list request used by Model Manager and the inline switcher."""
+   name=provider or self.model_provider.currentText()
+   if on_loaded is None and hasattr(self,"model_status"):self.model_status.setText(f"Fetching model list from {name}…")
+   def completed(payload):
+    catalog=self._normalise_model_catalog(payload); self._model_cache[name]=catalog
+    if on_loaded is not None:on_loaded(catalog)
+    elif hasattr(self,"models_loaded"):self.models_loaded(catalog,name)
+   def failed(error):
+    if on_failed is not None:on_failed(error)
+    elif hasattr(self,"model_failed"):self.model_failed(error,name)
+   def fetch():
+    engine=AIEngine(CredentialManager(),name)
+    raw=engine.list_model_catalog() if hasattr(engine,"list_model_catalog") else [{"id":model} for model in engine.list_models()]
+    return json.dumps(raw,ensure_ascii=False)
+   return self.start_worker(fetch,completed,failed)
+  def models_loaded(self,payload,provider):
+   catalog=payload if isinstance(payload,list) else self._normalise_model_catalog(payload)
+   self._model_cache[provider]=catalog; self.model_list.clear(); self.model_list.addItems([item["id"] for item in catalog])
+   self.model_status.setText(f"{provider}: {self.model_list.count()} model(s) returned. Provider list may change; not a free-tier guarantee." if catalog else f"{provider} returned no models.")
   def model_failed(self,error,provider):
    self.model_status.setText("Model list failed: "+error)
    QMessageBox.warning(self,"Model list",error)
   def save_model(self):
    item=self.model_list.currentItem()
    if item:
-    provider=self.model_provider.currentText(); self.db.set_setting("default_model",item.text()); self.db.set_setting("default_provider",provider)
+    provider=self.model_provider.currentText(); self.db.set_setting("default_model",item.text()); self.db.set_setting("default_provider",provider); self._session_models[provider]=item.text()
     self.model_status.setText(f"Saved default: {provider} / {item.text()}"); self.refresh_chat_chrome()
   def chat(self):
    page=ChatPage(); self.chat_page=page; self.transcript=page.transcript; self.chat_input=page.composer.edit; self.chat_status=page.status; self.plan_button=BusySwitch(page.composer)
@@ -240,32 +272,38 @@ if QMainWindow:
    self.chat_status.setText(self.t("no_key_status",provider=provider)); self.chat_page.show_banner(True,self.t("banner_no_key",provider=provider)); return False
   def send_chat(self):
    text=self.chat_input.text().strip()
-   if not text:return
+   if not text and not self._attachments:return
    if self._chat_busy:
     self.chat_status.setText(self.t("busy")); return
-   name=self.db.setting("default_provider","Groq"); model=self.db.setting("default_model","") or None
+   name=self.db.setting("default_provider","Groq")
    if name not in CONFIGS:name="Groq"
+   model=self.active_model(name) or None
    if not self._key_ready(name):return
+   prompt=self.prompt_with_attachments(text)
    try:engine=AIEngine(CredentialManager(),name,model)
    except Exception as exc:self.chat_status.setText("Provider setup error: "+str(exc)); return
-   cid=self.ensure_conversation(text); self._chat_busy=True; self._pending_conversation=cid; self._pending_provider=name
-   self.db.add_message("user",text,cid); self.transcript.add_user(text); self.chat_input.clear(); self.chat_status.setText(""); self.chat_page.composer.set_busy(True)
+   title_seed=text or (self._attachments[0].name if self._attachments else prompt)
+   cid=self.ensure_conversation(title_seed); self._chat_busy=True; self._pending_conversation=cid; self._pending_provider=name
+   self.db.add_message("user",prompt,cid); self.transcript.add_user(prompt); self.chat_input.clear(); self.clear_attachments(); self.chat_status.setText(""); self.chat_page.composer.set_busy(True)
    messages=self.db.messages(conversation_id=cid)
    prompt_text=SYSTEM+"".join(m["content"] for m in messages)
    self.transcript.show_thinking(self.t("thinking",provider=name)); self.refresh_chat_list()
    self.start_worker(lambda:engine.chat(messages),lambda reply:self.chat_reply(reply,name,engine.last_usage,prompt_text,cid),lambda error:self.handle_chat_failure(error,name,messages,prompt_text,cid))
   def plan_command(self):
    command=self.chat_input.text().strip()
-   if not command:return
-   provider=self.db.setting("default_provider","Groq"); model=self.db.setting("default_model","") or None
+   if not command and not self._attachments:return
+   provider=self.db.setting("default_provider","Groq")
    if provider not in CONFIGS:provider="Groq"
+   model=self.active_model(provider) or None
    if not self._key_ready(provider):return
+   prompt=self.prompt_with_attachments(command)
    try:engine=AIEngine(CredentialManager(),provider,model)
    except Exception as exc:QMessageBox.warning(self,"Provider setup",str(exc)); return
-   cid=self.ensure_conversation(command); self.db.add_message("user",command,cid); self.transcript.add_user(command); self.chat_input.clear(); self.chat_status.setText("")
+   title_seed=command or (self._attachments[0].name if self._attachments else prompt)
+   cid=self.ensure_conversation(title_seed); self.db.add_message("user",prompt,cid); self.transcript.add_user(prompt); self.chat_input.clear(); self.clear_attachments(); self.chat_status.setText("")
    self.plan_button.setEnabled(False); self.transcript.show_thinking(self.t("thinking",provider=provider)); self.refresh_chat_list()
    self.notify(self.t("plan_preparing"),6000)
-   self.start_worker(lambda:json.dumps(engine.plan(command).to_dict(),ensure_ascii=False),lambda raw:self.review_plan(raw,command,provider,engine,cid),lambda error:self.plan_failed(error,command,provider,engine))
+   self.start_worker(lambda:json.dumps(engine.plan(prompt).to_dict(),ensure_ascii=False),lambda raw:self.review_plan(raw,prompt,provider,engine,cid),lambda error:self.plan_failed(error,prompt,provider,engine))
   def prepare_plan_action(self,action):
    from pathlib import Path
    tool=action.tool
@@ -561,6 +599,13 @@ if QMainWindow:
    for row in rows:self.permission_log.addItem(f"{row['created_at']} · {row['decision'].upper()} · {row['action']}")
   def voice(self):
    w,l=self.page("Offline Voice Assistant"); l.addWidget(_wrapped_label("Microphone is never opened in the background. Press Listen to capture a short clip locally; audio/transcript are not sent to an API. Recognition language and quality depend on your chosen English/Bengali Vosk model.")); self.voice_status=_wrapped_label("Idle · no microphone active"); l.addWidget(self.voice_status)
+   self.voice_dependency_card=QFrame(); self.voice_dependency_card.setObjectName("voiceDependencyCard"); dependency_layout=QVBoxLayout(self.voice_dependency_card); dependency_layout.setContentsMargins(14,12,14,12); dependency_layout.setSpacing(7)
+   self.voice_dependency_status=_wrapped_label(""); dependency_layout.addWidget(self.voice_dependency_status)
+   self.voice_install_button=QPushButton(self.t("voice_install_button")); self.voice_install_button.setCursor(Qt.CursorShape.PointingHandCursor); dependency_layout.addWidget(self.voice_install_button)
+   self.voice_install_progress=QProgressBar(); self.voice_install_progress.setObjectName("voiceInstallProgress"); self.voice_install_progress.setRange(0,0); self.voice_install_progress.setTextVisible(False); self.voice_install_progress.setVisible(False); dependency_layout.addWidget(self.voice_install_progress)
+   self.voice_install_details_toggle=QToolButton(); self.voice_install_details_toggle.setText(self.t("voice_install_details")); self.voice_install_details_toggle.setCheckable(True); self.voice_install_details_toggle.setVisible(False); dependency_layout.addWidget(self.voice_install_details_toggle)
+   self.voice_install_details=QTextEdit(); self.voice_install_details.setReadOnly(True); self.voice_install_details.setMaximumHeight(150); self.voice_install_details.setVisible(False); dependency_layout.addWidget(self.voice_install_details)
+   l.addWidget(self.voice_dependency_card); self.voice_install_button.clicked.connect(self.install_voice_dependencies); self.voice_install_details_toggle.toggled.connect(self.toggle_voice_install_details); self.refresh_voice_dependency_card()
    self.mic_choice=QComboBox(); self.mic_choice.addItem("Default system microphone",None); refresh_mics=QPushButton("Refresh microphone devices"); model=QPushButton("Choose offline Vosk model folder…"); self.voice_model_status=QLabel("No model selected (default app data location will be checked)."); self.restore_voice_preferences()
    self.voice_mode=QComboBox(); self.voice_mode.addItem("After recognition: fill the chat box only","fill"); self.voice_mode.addItem("After recognition: send as chat message","send"); self.voice_mode.addItem("After recognition: prepare local action plan (still needs review)","plan")
    self.voice_speak_replies=QCheckBox("Speak AI replies automatically with local system TTS")
@@ -568,8 +613,45 @@ if QMainWindow:
    listen=QPushButton("Start listening (up to 7 seconds)"); stop=QPushButton("Stop listening"); speak=QPushButton("Speak selected chat response"); stop_speech=QPushButton("Stop speaking")
    l.addWidget(self.mic_choice); l.addWidget(refresh_mics); l.addWidget(model); l.addWidget(self.voice_model_status); l.addWidget(listen); l.addWidget(stop); l.addWidget(speak); l.addWidget(stop_speech)
    self.mic_choice.currentIndexChanged.connect(self.save_microphone_choice); listen.clicked.connect(self.start_listening); stop.clicked.connect(self.stop_listening); speak.clicked.connect(self.speak_selected); stop_speech.clicked.connect(self.stop_speaking); refresh_mics.clicked.connect(self.refresh_microphones); model.clicked.connect(self.choose_voice_model); return w
+  def refresh_voice_dependency_card(self):
+   if not hasattr(self,"voice_dependency_card"):return
+   status=voice_dependency_status()
+   missing=", ".join(status.missing) if status.missing else ""
+   if status.missing:
+    self.voice_dependency_status.setText(self.t("voice_install_missing",packages=missing))
+   elif status.tts_missing:
+    self.voice_dependency_status.setText(self.t("voice_install_tts_missing"))
+   else:
+    self.voice_dependency_status.setText(self.t("voice_install_ready"))
+   needs_install=bool(status.missing or status.tts_missing)
+   self.voice_dependency_card.setVisible(needs_install or getattr(self,"_voice_install_notice",False))
+   self.voice_install_button.setVisible(needs_install or getattr(self,"_voice_install_notice",False))
+   self.voice_install_button.setEnabled(not getattr(self,"_voice_install_running",False))
+  def toggle_voice_install_details(self,visible):
+   self.voice_install_details.setVisible(bool(visible))
+   self.voice_install_details_toggle.setText(self.t("voice_install_hide_details" if visible else "voice_install_details"))
+  def install_voice_dependencies(self):
+   if getattr(self,"_voice_install_running",False):return
+   self._voice_install_running=True; self._voice_install_notice=True; self.voice_install_button.setEnabled(False); self.voice_install_progress.setVisible(True); self.voice_install_details_toggle.setChecked(False); self.voice_install_details_toggle.setVisible(False); self.voice_install_details.setVisible(False); self.voice_dependency_status.setText(self.t("voice_installing"))
+   self.start_worker(install_voice_packages,self.voice_install_finished,self.voice_install_failed)
+  def voice_install_finished(self,output):
+   self._voice_install_running=False; self.voice_install_progress.setVisible(False); refresh_voice_dependencies(); status=voice_dependency_status(); self.voice_install_details.setPlainText(output or "(pip returned no output)")
+   if status.available:
+    self.voice_dependency_status.setText(self.t("voice_install_success") if status.all_available else self.t("voice_install_tts_missing")); self.voice_install_button.setVisible(not status.all_available); self.voice_install_details_toggle.setVisible(bool(output)); self.voice_status.setText("Voice dependencies are ready; microphone can be used without restarting.")
+    if status.all_available:
+     self.voice_dependency_card.setVisible(False)
+     self._voice_install_notice=False
+   else:
+    self.voice_dependency_status.setText(self.t("voice_install_partial")); self.voice_install_button.setVisible(True); self.voice_install_details_toggle.setVisible(True)
+   self.voice_install_button.setEnabled(True)
+  def voice_install_failed(self,error):
+   self._voice_install_running=False; self.voice_install_progress.setVisible(False); self.voice_install_button.setEnabled(True); self.voice_install_button.setVisible(True); self.voice_install_details.setPlainText(str(error)); self.voice_install_details_toggle.setVisible(True); self.voice_dependency_status.setText(self.t("voice_install_failed")); self.voice_status.setText("Voice installation failed; see details below.")
   def refresh_microphones(self):
    self.mic_choice.clear(); self.mic_choice.addItem("Default system microphone",None)
+   if not voice_dependencies_available():
+    self.voice_status.setText("Voice packages are not installed. Use Install on Settings › Voice.")
+    self.refresh_voice_dependency_card()
+    return
    try:
     for device_id,name in self.voice_engine.input_devices():self.mic_choice.addItem(f"{name} (device {device_id})",device_id)
     saved=getattr(self,"_pending_voice_device",None)
@@ -601,6 +683,11 @@ if QMainWindow:
    self.voice_engine=OfflineVoice(model_path); self.voice_model_status.setText("Offline model path: "+path)
    self.db.set_setting("voice_model_path",str(model_path))
   def start_listening(self):
+   if not voice_dependencies_available():
+    self.voice_status.setText("Voice packages are missing. Use Install on Settings › Voice first.")
+    self.open_settings("Voice")
+    self.refresh_voice_dependency_card()
+    return
    self._listen_cancel.clear(); self.voice_status.setText("Listening locally… audio is not uploaded."); self.set_listening(True)
    device=self.mic_choice.currentData()
    self.start_worker(lambda:self.voice_engine.listen(7,self._listen_cancel,device),self.voice_result,self.voice_failed)

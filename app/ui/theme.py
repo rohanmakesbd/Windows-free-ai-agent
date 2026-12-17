@@ -331,6 +331,9 @@ QToolButton#chip::menu-indicator { image: none; width: 0; }
 QFrame#composer { background: @SURFACE@; border: 1px solid @LINE@; border-radius: 18px; }
 QFrame#composer[focused="true"] { border: 1px solid #5f5e58; }
 QPlainTextEdit#composerEdit { background: transparent; border: 0; padding: 0; }
+QScrollArea#attachmentsScroll { background: transparent; border: 0; }
+QToolButton#attachmentChip { background: @FIELD@; border: 1px solid @LINE@; border-radius: 9px; color: @MUTED@; padding: 3px 8px; }
+QToolButton#attachmentChip:hover { background: @SURFACE_HI@; color: @TEXT@; border-color: @FAINT@; }
 QFrame#banner { background: transparent; border: 1px solid @LINE@; border-radius: 14px; }
 QPushButton#bannerBtn { background: @SURFACE_HI@; border: 0; border-radius: 8px; padding: 7px 14px; }
 QPushButton#bannerBtn:hover { background: @LINE@; }
@@ -344,6 +347,16 @@ QLabel#errorText { color: #f2b8b1; }
 QLabel#note, QLabel#thinking { color: @MUTED@; }
 QTextBrowser#assistantText { background: transparent; border: 0; padding: 0; selection-background-color: @ACCENT@; selection-color: #1b1b1a; }
 QFrame#toast { background: @SURFACE_HI@; border: 1px solid @LINE@; border-radius: 14px; }
+QFrame#modelPopover { background: @SURFACE@; border: 1px solid @LINE@; border-radius: 12px; }
+QScrollArea#modelRowsScroll { background: transparent; border: 0; }
+QLabel#modelPopoverTitle { color: @TEXT@; }
+QLabel#modelPopoverStatus { color: @MUTED@; padding: 2px 4px; }
+QPushButton#modelRow { background: transparent; border: 1px solid transparent; border-radius: 8px; color: @TEXT@; padding: 8px 10px; text-align: left; }
+QPushButton#modelRow:hover { background: @SURFACE_HI@; border-color: @LINE@; }
+QPushButton#modelRow:checked { background: @FIELD@; border-color: @ACCENT@; }
+QFrame#voiceDependencyCard { background: @DANGER_BG@; border: 1px solid @LINE@; border-radius: 12px; }
+QProgressBar#voiceInstallProgress { background: @FIELD@; border: 1px solid @LINE@; border-radius: 5px; height: 8px; text-align: center; }
+QProgressBar#voiceInstallProgress::chunk { background: @ACCENT@; border-radius: 4px; }
 """
 
 _TOKENS = {"BG": BG, "SURFACE": SURFACE, "SURFACE_HI": SURFACE_HI, "FIELD": FIELD, "LINE": LINE, "TEXT": TEXT,

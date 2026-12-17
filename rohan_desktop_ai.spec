@@ -29,7 +29,7 @@ hiddenimports = [
 ]
 
 # Optional modules ship only when they are importable on the build machine.
-for optional in ("vosk", "sounddevice", "pyttsx3", "pyautogui", "win32gui", "win32con",
+for optional in ("vosk", "sounddevice", "pyttsx3", "pdfplumber", "docx", "pyautogui", "win32gui", "win32con",
                  "win32process", "win32com.client", "playwright"):
     try:
         __import__(optional)

@@ -53,7 +53,7 @@ class Chip(QToolButton):
 
     def paintEvent(self, event):
         super().paintEvent(event)
-        if self.menu() is not None:
+        if self.menu() is not None or bool(self.property("showChevron")):
             painter = QPainter(self)
             self._chevron.paint(painter, QRect(self.width() - 22, (self.height() - 14) // 2, 14, 14))
 
@@ -132,18 +132,39 @@ class GrowingTextEdit(QPlainTextEdit):
 
 
 class Composer(QFrame):
-    """The rounded input box: text on top, "+", microphone and send underneath."""
+    """The rounded input box: optional file chips, text, then actions underneath."""
 
     plus_clicked = Signal()
     mic_clicked = Signal()
+    attachment_remove_requested = Signal(str)
 
     def __init__(self):
         super().__init__()
         self.setObjectName("composer")
         self._busy = False
+        self._attachment_count = 0
         column = QVBoxLayout(self)
-        column.setContentsMargins(18, 14, 12, 10)
+        column.setContentsMargins(18, 10, 12, 10)
         column.setSpacing(2)
+
+        # A horizontal scroll area keeps a large multi-selection from making the composer grow
+        # vertically, while the chips remain directly above the input as requested.
+        self.attachments_scroll = QScrollArea()
+        self.attachments_scroll.setObjectName("attachmentsScroll")
+        self.attachments_scroll.setWidgetResizable(True)
+        self.attachments_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.attachments_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.attachments_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.attachments_scroll.setFixedHeight(32)
+        self.attachments_host = QWidget()
+        self.attachments_row = QHBoxLayout(self.attachments_host)
+        self.attachments_row.setContentsMargins(0, 0, 0, 0)
+        self.attachments_row.setSpacing(5)
+        self.attachments_row.addStretch(1)
+        self.attachments_scroll.setWidget(self.attachments_host)
+        self.attachments_scroll.setVisible(False)
+        column.addWidget(self.attachments_scroll)
+
         self.edit = GrowingTextEdit()
         column.addWidget(self.edit)
         row = QHBoxLayout()
@@ -171,8 +192,30 @@ class Composer(QFrame):
         self._busy = bool(busy)
         self._sync()
 
+    def set_attachments(self, attachments) -> None:
+        """Render small removable chips without importing attachment business logic here."""
+        while self.attachments_row.count() > 1:
+            item = self.attachments_row.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+        self._attachment_count = len(attachments)
+        for attachment in attachments:
+            path = str(getattr(attachment, "path", ""))
+            name = str(getattr(attachment, "name", "")) or path.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+            chip = QToolButton()
+            chip.setObjectName("attachmentChip")
+            chip.setText(f"{name}  ×")
+            chip.setToolTip(path or name)
+            chip.setCursor(HAND)
+            chip.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+            chip.clicked.connect(lambda _checked=False, selected=path: self.attachment_remove_requested.emit(selected))
+            self.attachments_row.insertWidget(self.attachments_row.count() - 1, chip)
+        self.attachments_scroll.setVisible(bool(attachments))
+        self._sync()
+
     def _sync(self) -> None:
-        self.send.setEnabled(bool(self.edit.toPlainText().strip()) and not self._busy)
+        ready = bool(self.edit.toPlainText().strip()) or self._attachment_count > 0
+        self.send.setEnabled(ready and not self._busy)
 
     def _focus(self, focused: bool) -> None:
         self.setProperty("focused", focused)
@@ -192,6 +235,98 @@ class BusySwitch:
 
     def setEnabled(self, enabled: bool) -> None:  # noqa: N802 (Qt-style name on purpose)
         self._composer.set_busy(not enabled)
+
+
+class ModelSwitcherPopover(QFrame):
+    """A compact, keyboard-dismissable model picker anchored by the chat model chip."""
+
+    model_selected = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        self.setObjectName("modelPopover")
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, False)
+        self.setFixedWidth(430)
+        self._layout = QVBoxLayout(self)
+        self._layout.setContentsMargins(12, 12, 12, 12)
+        self._layout.setSpacing(6)
+        self.title = QLabel()
+        self.title.setObjectName("modelPopoverTitle")
+        self.title.setFont(theme.ui_font(15, QFont.Weight.Medium))
+        self.title.setWordWrap(True)
+        self.status = QLabel()
+        self.status.setObjectName("modelPopoverStatus")
+        self.status.setWordWrap(True)
+        self._rows_host = QWidget()
+        self._rows = QVBoxLayout(self._rows_host)
+        self._rows.setContentsMargins(0, 2, 0, 0)
+        self._rows.setSpacing(4)
+        self._rows.addStretch(1)
+        self._rows_scroll = QScrollArea()
+        self._rows_scroll.setObjectName("modelRowsScroll")
+        self._rows_scroll.setWidgetResizable(True)
+        self._rows_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self._rows_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._rows_scroll.setMaximumHeight(440)
+        self._rows_scroll.setWidget(self._rows_host)
+        self._layout.addWidget(self.title)
+        self._layout.addWidget(self.status)
+        self._layout.addWidget(self._rows_scroll)
+
+    def set_title(self, text: str) -> None:
+        self.title.setText(text)
+
+    def set_status(self, text: str) -> None:
+        self.status.setText(text)
+        self.status.setVisible(bool(text))
+
+    def clear_models(self) -> None:
+        while self._rows.count() > 1:
+            item = self._rows.takeAt(0)
+            if item.widget() is not None:
+                item.widget().deleteLater()
+
+    def set_models(self, models, active_model: str = "") -> None:
+        self.clear_models()
+        for model in models:
+            model_id = str(model.get("id", "")) if isinstance(model, dict) else str(model)
+            if not model_id:
+                continue
+            description = str(model.get("description", "সাধারণ কাজের জন্য")) if isinstance(model, dict) else "সাধারণ কাজের জন্য"
+            limit = str(model.get("limit", "")) if isinstance(model, dict) else ""
+            lines = [model_id, description]
+            if limit:
+                lines.append(limit)
+            row = QPushButton("\n".join(lines))
+            row.setObjectName("modelRow")
+            row.setCursor(HAND)
+            row.setFlat(True)
+            row.setCheckable(True)
+            row.setChecked(model_id == active_model)
+            row.setMinimumHeight(58 if limit else 46)
+            row.setToolTip(" · ".join(part for part in (description, limit) if part))
+            row.clicked.connect(lambda _checked=False, chosen=model_id: self.model_selected.emit(chosen))
+            self._rows.insertWidget(self._rows.count() - 1, row)
+        self.adjustSize()
+
+    def show_above(self, anchor: QWidget) -> None:
+        self.adjustSize()
+        point = anchor.mapToGlobal(QPoint(0, -self.height() - 8))
+        screen = QApplication.screenAt(anchor.mapToGlobal(QPoint(anchor.width() // 2, 0)))
+        if screen is not None:
+            area = screen.availableGeometry()
+            point.setX(max(area.left() + 8, min(point.x(), area.right() - self.width() - 8)))
+            point.setY(max(area.top() + 8, point.y()))
+        self.move(point)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.close()
+            return
+        super().keyPressEvent(event)
 
 
 class StatusLine(QLabel):
@@ -513,6 +648,7 @@ class ChatPage(QWidget):
         self.provider_chip = Chip()
         self.model_chip = Chip()
         self.model_chip.setProperty("plain", True)
+        self.model_chip.setProperty("showChevron", True)
         self.mode_chip = Chip()
         chips.addWidget(self.provider_chip)
         chips.addStretch(1)
