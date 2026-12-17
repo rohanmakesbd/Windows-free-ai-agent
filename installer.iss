@@ -1,6 +1,6 @@
 #define AppName "ROHAN DESKTOP AI"
 #ifndef AppVersion
-  #define AppVersion "0.1.0"
+  #define AppVersion "0.1.2"
 #endif
 #define AppExeName "ROHAN_DESKTOP_AI.exe"
 

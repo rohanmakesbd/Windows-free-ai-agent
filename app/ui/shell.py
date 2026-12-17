@@ -203,6 +203,12 @@ class ShellMixin:
         self.sidebar.set_chats(self.db.conversations(query), self.current_conversation_id, empty)
 
     def new_chat(self, stay_in_settings: bool = False) -> None:
+        # A pending approval belongs to one conversation and one session. Starting a new chat
+        # must make it impossible for a later affirmative message to replay that action.
+        if hasattr(self, "_pending_action"):
+            self._pending_action = None
+        if hasattr(self, "_pending_actions"):
+            self._pending_actions.clear()
         self.current_conversation_id = None
         self.clear_attachments()
         self.transcript.clear()
@@ -216,6 +222,10 @@ class ShellMixin:
         self.chat_input.setFocus()
 
     def open_conversation(self, conversation_id: int) -> None:
+        if getattr(self, "_pending_action", None) is not None and self._pending_action.get("conversation_id") != conversation_id:
+            self._pending_action = None
+            if hasattr(self, "_pending_actions"):
+                self._pending_actions.clear()
         chat = self.db.conversation(conversation_id)
         if chat is None:
             self.refresh_chat_list()
@@ -269,6 +279,13 @@ class ShellMixin:
 
     # -------------------------------------------------------------- composer
     def submit_composer(self) -> None:
+        text = self.chat_input.text().strip()
+        if text and getattr(self, "_pending_action", None) is not None:
+            # Approval/cancellation is resolved locally before this text can become a new AI
+            # instruction.  An unrelated message clears stale state and falls through normally.
+            if self.consume_pending_approval(text):
+                self.chat_input.clear()
+                return
         if self.compose_mode == "action":
             self.plan_command()
         else:

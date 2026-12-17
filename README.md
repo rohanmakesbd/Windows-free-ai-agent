@@ -242,6 +242,24 @@ Known limitations are documented rather than hidden — see [Troubleshooting](do
 
 ---
 
+## Automatic versioning and releases
+
+Changes merged to `main` that touch `app/` or `tests/` start **Automatic version tag**. It uses the
+repository's GitHub remote and `gh api` to read published release tags, then runs
+`scripts/bump_version.py`. A current version that is equal to or behind the newest release gets a
+patch bump; the script updates `app/version.py`, the package/installer references, and the
+changelog, runs `scripts/check_version_consistency.py`, commits the changes as
+`github-actions[bot]`, and pushes `vX.Y.Z`. That tag triggers the existing **Windows Release**
+workflow, which retains its refusal to overwrite an existing GitHub Release.
+
+A deliberate minor or major release is still a manual edit: change `APP_VERSION` in
+`app/version.py` (for example, `0.2.0` or `1.0.0`) in the same change, update its release notes,
+and let the automatic workflow validate and tag that version. Do not create the tag by hand on
+`main`; the workflow owns the commit and tag. Use `python scripts/bump_version.py --dry-run` to
+inspect the decision locally, and ensure `gh` is authenticated before a non-dry run.
+
+---
+
 ## Contributing
 
 This is an early, single-maintainer project, so there is no formal contribution process yet.

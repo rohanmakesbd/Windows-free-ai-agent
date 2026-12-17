@@ -64,6 +64,8 @@ def test_version_checker_reports_the_single_source_of_truth():
     assert report["problems"] == []
     assert report["checks"]["expected_tag"] == f"v{report['app_version']}"
     assert report["app_version"] in report["checks"]["expected_asset_name"]
+    assert report["checks"]["installer_version"] == report["app_version"]
+    assert report["checks"]["package_init_version"] == report["app_version"]
 
 
 def test_version_checker_rejects_a_mismatched_tag():

@@ -14,12 +14,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get("ROHAN_REPOSITORY_ROOT", Path(__file__).resolve().parents[1])).resolve()
 sys.path.insert(0, str(ROOT))
 
 from app import version as version_mod  # noqa: E402
@@ -31,6 +32,25 @@ def read_app_version() -> str:
     if not match:
         raise SystemExit("app/version.py does not define a literal APP_VERSION")
     return match.group(1)
+
+
+def read_package_init_version() -> str:
+    path = ROOT / "app" / "__init__.py"
+    if not path.is_file():
+        return ""
+    match = re.search(r'^__version__\s*=\s*[\"\']([^\"\']+)[\"\']',
+                      path.read_text(encoding="utf-8"), re.MULTILINE)
+    return match.group(1) if match else ""
+
+
+def read_installer_version() -> str:
+    """Read Inno Setup's fallback version; CI supplies the same value explicitly."""
+    path = ROOT / "installer.iss"
+    if not path.is_file():
+        return ""
+    match = re.search(r'^\s*#define\s+AppVersion\s+[\"\']([^\"\']+)[\"\']',
+                      path.read_text(encoding="utf-8"), re.MULTILINE)
+    return match.group(1) if match else ""
 
 
 def read_workflow_versions() -> dict[str, str]:
@@ -96,6 +116,22 @@ def collect(tag_override: str | None = None) -> dict:
         report["problems"].append(
             "The imported module version differs from the file on disk "
             f"({version_mod.APP_VERSION} vs {app_version}); the package may be stale.")
+
+    package_init = read_package_init_version()
+    report["checks"]["package_init_version"] = package_init
+    if package_init and package_init != app_version:
+        report["problems"].append(
+            f"app/__init__.py says {package_init} but app/version.py says {app_version}")
+    elif package_init and version_mod.try_parse(package_init) is None:
+        report["problems"].append(f"app/__init__.py version is not SemVer: {package_init!r}")
+
+    installer = read_installer_version()
+    report["checks"]["installer_version"] = installer
+    if installer and installer != app_version:
+        report["problems"].append(
+            f"installer.iss fallback AppVersion is {installer} but app/version.py says {app_version}")
+    elif installer and version_mod.try_parse(installer) is None:
+        report["problems"].append(f"installer.iss AppVersion is not SemVer: {installer!r}")
 
     workflow = read_workflow_versions()
     report["checks"]["workflow"] = workflow
