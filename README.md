@@ -49,6 +49,9 @@ window action is bound to the window's identity at approval time (handle **plus*
 **plus** title) and re-verified immediately before execution, so a recycled or retitled window
 cancels the action instead of receiving your input.
 
+### Explicit chat attachments
+Use the **+** menu to select multiple `.txt`, `.md`, `.csv`, `.pdf`, or `.docx` files for local text extraction, or attach `.png`/`.jpg`/`.jpeg` images as filename-only references. Nothing is selected or uploaded automatically; extracted text is added to the prompt only when you press Send, and each attachment can be removed before sending.
+
 ### Browser automation in isolation
 An app-owned Playwright profile, separate from your everyday browser. Downloads and file pickers
 are blocked, navigation is bounded, and page text stays on your machine — it is never
@@ -123,9 +126,10 @@ for test builds, not normal installation.
 - **No browser cookies or passwords are ever collected.** The automated browser uses its own
   isolated profile. The application does not read your everyday browser's cookies, saved passwords,
   or session data.
-- **Only chat text reaches a provider.** When you send a message or ask the assistant to plan an
-  action, that text goes to the provider you selected. Local files and page contents are never
-  attached automatically.
+- **Only submitted chat text reaches a provider.** When you explicitly attach a text document and
+  press Send, its locally extracted text is included in the prompt sent to the provider you selected.
+  Image attachments remain filename-only references; binary files, screenshots, and local page
+  contents are never uploaded automatically.
 
 Full detail: [Privacy](docs/PRIVACY.md) · [Security](docs/SECURITY.md)
 

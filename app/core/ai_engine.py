@@ -30,3 +30,4 @@ class AIEngine:
         from app.providers.catalog import FALLBACK_MODELS
         return FALLBACK_MODELS.get(self.provider_name) or CONFIGS[self.provider_name].default_model
     def list_models(self): return make_provider(self.provider_name, self.credentials.get).models()
+    def list_model_catalog(self): return make_provider(self.provider_name, self.credentials.get).model_catalog()
