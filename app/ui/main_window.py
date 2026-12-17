@@ -48,7 +48,9 @@ if QMainWindow:
  class TaskEventBridge(QObject):
   changed=Signal(str,str)
  class Worker(QThread):
-  done=Signal(str); failed=Signal(str)
+  # Worker callbacks return strings, JSON, and typed updater results.  A string-only signal
+  # coerces/rejects UpdateCheckResult before it can reach show_update_result().
+  done=Signal(object); failed=Signal(str)
   def __init__(self, callback): super().__init__(); self.callback=callback; self.cancel_requested=Event()
   def cancel(self):self.cancel_requested.set(); self.requestInterruption()
   def run(self):
