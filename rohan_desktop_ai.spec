@@ -53,7 +53,12 @@ a = Analysis(
     [str(ROOT / "main.py")],
     pathex=[str(ROOT)],
     binaries=[],
-    datas=[],                      # deliberately empty: no bundled configuration or data
+    datas=[
+        # Deliberately empty of configuration or user data except this public key.
+        # It is not secret; keep its package-relative path for manifest.__file__ lookup.
+        (str(ROOT / "app" / "updater" / "keys" / "update-signing-key.pub"),
+         "app/updater/keys"),
+    ],
     hiddenimports=hiddenimports,
     hookspath=[],
     runtime_hooks=[],
