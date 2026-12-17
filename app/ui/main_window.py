@@ -8,6 +8,7 @@ from app.providers.catalog import CONFIGS, model_description, model_limit_text
 from app.core.task_manager import TaskManager
 from app.core.command_parser import parse_plan
 from app.core.task_executor import TaskExecutor
+from app.core.pending_action import PendingActionSession, approval_decision
 from app.core.window_binding import bind_window_actions, make_window_preconditions, WINDOW_TOOLS
 from app.security.permissions import PermissionEngine, Risk
 from app.automation.file_manager import SafeFileManager
@@ -118,7 +119,7 @@ if QMainWindow:
    # saved-geometry validation, centred default).  Resizing before the
    # layouts exist let the widest page dictate the window size at show().
    theme.install(QApplication.instance()); self.setWindowIcon(theme.app_icon())
-   self.lang=strings.language_code(self.db.setting("language",strings.DEFAULT_LANGUAGE_SETTING)); self.current_conversation_id=None; self.compose_mode="chat"; self._chat_busy=False; self._pending_conversation=None; self._pending_provider=""; self._listening=False; self._attachments=[]; self._model_cache={}; self._session_models={}
+   self.lang=strings.language_code(self.db.setting("language",strings.DEFAULT_LANGUAGE_SETTING)); self.current_conversation_id=None; self.compose_mode="chat"; self._chat_busy=False; self._pending_conversation=None; self._pending_provider=""; self._pending_action=None; self._pending_actions=PendingActionSession(); self._listening=False; self._attachments=[]; self._model_cache={}; self._session_models={}
    self.sidebar=Sidebar(); self.settings_nav=SettingsNav(); self.nav=self.settings_nav.nav; self.pages=QStackedWidget(); self.assemble_shell()
    # "AI Chat" is the chat screen itself (page 1, hidden from the settings list); every other page is a settings section.
    for name,builder in [("Dashboard",self.dashboard),("AI Chat",self.chat),("API Manager",self.api_manager),("Models",self.models),("Tasks",self.tasks),("Permissions",self.permissions),("Voice",self.voice),("Desktop Control",self.desktop),("Browser",self.browser),("Update Center",self.update_center),("History & Settings",self.settings)]:
@@ -272,6 +273,8 @@ if QMainWindow:
    self.chat_status.setText(self.t("no_key_status",provider=provider)); self.chat_page.show_banner(True,self.t("banner_no_key",provider=provider)); return False
   def send_chat(self):
    text=self.chat_input.text().strip()
+   if text and getattr(self,"_pending_action",None) is not None and self.consume_pending_approval(text):
+    self.chat_input.clear(); return
    if not text and not self._attachments:return
    if self._chat_busy:
     self.chat_status.setText(self.t("busy")); return
@@ -291,6 +294,8 @@ if QMainWindow:
    self.start_worker(lambda:engine.chat(messages),lambda reply:self.chat_reply(reply,name,engine.last_usage,prompt_text,cid),lambda error:self.handle_chat_failure(error,name,messages,prompt_text,cid))
   def plan_command(self):
    command=self.chat_input.text().strip()
+   if command and getattr(self,"_pending_action",None) is not None and self.consume_pending_approval(command):
+    self.chat_input.clear(); return
    if not command and not self._attachments:return
    provider=self.db.setting("default_provider","Groq")
    if provider not in CONFIGS:provider="Groq"
@@ -304,12 +309,44 @@ if QMainWindow:
    self.plan_button.setEnabled(False); self.transcript.show_thinking(self.t("thinking",provider=provider)); self.refresh_chat_list()
    self.notify(self.t("plan_preparing"),6000)
    self.start_worker(lambda:json.dumps(engine.plan(prompt).to_dict(),ensure_ascii=False),lambda raw:self.review_plan(raw,prompt,provider,engine,cid),lambda error:self.plan_failed(error,prompt,provider,engine))
+  def _desktop_detection_failure(self,requested,error):
+   """Keep the discovery error visible and offer a direct Desktop Control deep-link."""
+   box=QMessageBox(self); box.setWindowTitle("Desktop Control"); box.setTextFormat(Qt.TextFormat.PlainText)
+   box.setText(f"{error}\n\nDesktop Control সেটিংসে যান")
+   settings_button=box.addButton("Desktop Control সেটিংসে যান",QMessageBox.ButtonRole.ActionRole)
+   box.addButton("বাতিল",QMessageBox.ButtonRole.RejectRole); box.exec()
+   if box.clickedButton() is settings_button:self.open_settings("Desktop Control")
+  def _confirm_detected_app(self,requested,detected):
+   """Confirm both the allowlist write and the one requested launch target."""
+   path=str(detected.executable)
+   box=QMessageBox(self); box.setWindowTitle("Desktop Control"); box.setTextFormat(Qt.TextFormat.PlainText)
+   box.setText(f"{requested} পাওয়া গেছে at [{path}]। এটা Desktop Control-এ যুক্ত করে এখনই খুলবো?")
+   confirm=box.addButton("যুক্ত করুন ও খুলুন",QMessageBox.ButtonRole.AcceptRole)
+   box.addButton("বাতিল",QMessageBox.ButtonRole.RejectRole); box.exec()
+   return box.clickedButton() is confirm
   def prepare_plan_action(self,action):
    from pathlib import Path
    tool=action.tool
    if tool=="desktop.app.launch":
+    requested=action.args["name"].strip()
     names=list(self.application_launcher.list_allowed())
-    if not names:raise RuntimeError("No applications are allowlisted. Add an executable in Desktop Control first.")
+    if not names:
+     try:detected=self.application_launcher.detect_common(requested)
+     except Exception as exc:
+      self._desktop_detection_failure(requested,"No applications are allowlisted. Add an executable in Desktop Control first.\n"+str(exc)); return None,""
+     if detected is None:
+      self._desktop_detection_failure(requested,"No applications are allowlisted. Add an executable in Desktop Control first.\n"+f"{requested} ইনস্টল করা অ্যাপ হিসেবে পাওয়া যায়নি।")
+      return None,""
+     if not self._confirm_detected_app(requested,detected):return None,""
+     try:
+      # The alias is the validated model label, while the executable path is discovered by the
+      # fixed catalogue and explicitly approved by the user.  Persist through the same setting
+      # used by the Desktop Control page before the normal per-action approval continues.
+      self.application_launcher.allow(requested,detected.executable)
+      self.persist_app_allowlist()
+     except Exception as exc:
+      QMessageBox.warning(self,"Could not add application",str(exc)); return None,""
+     return {"name":requested,"path":Path(detected.executable).resolve(),"_auto_execute":True},f"Launch user-allowlisted application: {requested} ({detected.executable})"
     name,ok=QInputDialog.getItem(self,"Choose allowlisted app","Model request must select an existing allowlist entry:",names,0,False)
     if not ok:return None,""
     return {"name":name,"path":self.application_launcher.list_allowed()[name]},f"Launch user-allowlisted application: {name} ({self.application_launcher.list_allowed()[name]})"
@@ -365,6 +402,36 @@ if QMainWindow:
     if usage.get("available"):self.db.record_usage(provider,usage.get("prompt_tokens"),usage.get("completion_tokens"),reported_total=usage.get("total_tokens"))
     else:self.db.record_usage(provider,estimated_tokens=rough_token_estimate(command+engine.last_response_text))
    QMessageBox.warning(self,"Plan unavailable",error)
+  @staticmethod
+  def _approval_decision(text):
+   """Classify an explicit free-text response without sending it to an AI provider."""
+   return approval_decision(text)
+  def _record_pending_reply(self,text,conversation_id):
+   self.db.add_message("user",text,conversation_id)
+   if conversation_id in (None,self.current_conversation_id):self.transcript.add_user(text)
+  def _acknowledge_pending_cancellation(self,pending):
+   conversation_id=pending.get("conversation_id")
+   message="Pending action cancelled. অনুমতির অপেক্ষায় থাকা কাজ বাতিল করা হয়েছে।"
+   self.db.add_message("assistant",message,conversation_id)
+   if conversation_id in (None,self.current_conversation_id):self.transcript.add_assistant(message)
+   self.refresh_chat_list(); self.notify(message,8000)
+  def consume_pending_approval(self,text):
+   """Consume one approval/cancellation, or clear stale state for a fresh instruction.
+
+   Returning False means the caller must continue with its normal chat/plan path.  The pending
+   record is cleared before execution so a second affirmative message can never replay a task.
+   """
+   pending=getattr(self,"_pending_action",None)
+   if pending is None:
+    self._pending_actions.clear(); return False
+   self._pending_actions.store(pending)
+   def approve(stored):
+    self._record_pending_reply(text,stored.get("conversation_id")); self._execute_prepared_plan(stored)
+   def cancel(stored):
+    self._record_pending_reply(text,stored.get("conversation_id")); self._acknowledge_pending_cancellation(stored)
+   handled=self._pending_actions.consume(text,approve,cancel)
+   self._pending_action=self._pending_actions.action
+   return handled
   def review_plan(self,raw,command,provider,engine,conversation_id=None):
    self.plan_button.setEnabled(True); self.transcript.hide_thinking()
    try:plan=parse_plan(raw)
@@ -372,11 +439,10 @@ if QMainWindow:
    usage=engine.last_usage
    if usage.get("available"):self.db.record_usage(provider,usage.get("prompt_tokens"),usage.get("completion_tokens"),reported_total=usage.get("total_tokens"))
    else:self.db.record_usage(provider,estimated_tokens=rough_token_estimate(command+raw))
-   proposal=self.t("plan_prefix")+plan.summary; self.db.add_message("assistant",proposal,conversation_id)
-   if conversation_id in (None,self.current_conversation_id):self.transcript.add_assistant(proposal,plain=True)
-   self.refresh_chat_list()
    if not plan.actions:
-    QMessageBox.information(self,"No action",plan.summary+"\nNothing was queued or executed."); return
+    proposal=self.t("plan_prefix")+plan.summary; self.db.add_message("assistant",proposal,conversation_id)
+    if conversation_id in (None,self.current_conversation_id):self.transcript.add_assistant(proposal,plain=True)
+    self.refresh_chat_list(); QMessageBox.information(self,"No action",plan.summary+"\nNothing was queued or executed."); return
    prepared=[]; targets={}; details=[]
    for index,action in enumerate(plan.actions):
     try:
@@ -388,9 +454,35 @@ if QMainWindow:
    # Window actions are bound to the identity the user just confirmed; unbound actions are refused.
    try:bindings=bind_window_actions(plan,lambda action,index:targets[index].get("window"))
    except Exception as exc:QMessageBox.warning(self,"Window target missing",str(exc)); return
-   prompt="Summary: "+plan.summary+"\n\nProposed actions:\n"+"\n".join(f"{i+1}. {item}" for i,item in enumerate(details))+"\n\nApproved window identities are re-checked immediately before execution: a closed, reused, or retitled window cancels the action.\nNothing has run yet. External submission and shell commands are not supported."
-   if QMessageBox.question(self,"Review AI task plan",prompt,QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
-    self.notify("Plan rejected; no actions were executed.",8000); return
+   auto_execute=len(prepared)==1 and bool(targets[0].get("_auto_execute"))
+   approval_hint=("\n\nDesktop Control confirmation received; the original action still needs its per-action permission."
+                  if auto_execute else
+                  "\n\nType yes, হ্যাঁ, অনুমোদন করেছি, ok, approved, go ahead, or করো to continue. "
+                  "Type না, বাতিল, cancel, or no to cancel. Nothing has run yet.")
+   prompt=(self.t("plan_prefix")+plan.summary+"\n\nProposed actions:\n"+
+           "\n".join(f"{i+1}. {item}" for i,item in enumerate(details))+approval_hint)
+   self.db.add_message("assistant",prompt,conversation_id)
+   if conversation_id in (None,self.current_conversation_id):self.transcript.add_assistant(prompt,plain=True)
+   self.refresh_chat_list()
+   self._pending_action={
+    "conversation_id":conversation_id,
+    "plan":plan,
+    "plan_data":plan.to_dict(),
+    "prepared":tuple(prepared),
+    "targets":targets,
+    "bindings":bindings,
+    "details":tuple(details),
+    "command":command,
+   }
+   self._pending_actions.store(self._pending_action)
+   if len(prepared)==1 and targets[0].get("_auto_execute"):
+    # The Bengali confirmation already approved adding this one discovered app.  Do not ask the
+    # user to repeat the original request; retain the normal per-action permission dialog.
+    pending=self._pending_action; self._pending_action=None; self._pending_actions.clear()
+    self._execute_prepared_plan(pending); return
+   self.notify("Plan is waiting for your approval. Type yes or না.",10000)
+  def _execute_prepared_plan(self,pending):
+   plan=pending["plan"]; prepared=pending["prepared"]; targets=pending["targets"]; bindings=pending["bindings"]
    approvals=set(); permissions=PermissionEngine(self.approve_action,self.db)
    for index,action in enumerate(prepared):
     tool=action.tool; context=targets[index]
@@ -399,8 +491,7 @@ if QMainWindow:
     risk=Risk.CRITICAL if tool in critical else Risk.MUTATING if tool in mutating else Risk.READ_ONLY
     if tool in ("filesystem.create_folder","filesystem.create_file","desktop.screenshot"):target=str(context["target"])
     elif tool=="desktop.app.launch":target=str(context["path"])
-    elif tool in WINDOW_TOOLS:
-     target=bindings[index].identity.describe()
+    elif tool in WINDOW_TOOLS:target=bindings[index].identity.describe()
     elif tool=="desktop.window.list":target="Visible window metadata on this computer"
     elif tool in ("filesystem.rename_file","filesystem.copy_file","filesystem.move_file"):target=f"{context['source']} → {context['target']}"
     elif tool=="filesystem.info":target=str(context["source"])
@@ -415,11 +506,11 @@ if QMainWindow:
    for index,action in enumerate(prepared):
     if action.tool=="desktop.app.launch":
      name=targets[index]["name"]
-     def launch_app(task,name=name):
-      task.checkpoint(); process=self.application_launcher.launch(name); return f"Application launched; process id {process.pid}."
+     def launch_app(_action,task,name=name):
+      task.checkpoint(); process=self.application_launcher.launch(name); return f"Application launched; process id {getattr(process,'pid','unknown')}."
      handlers[action.tool+f"#{index}"]=launch_app
     elif action.tool=="desktop.window.list":
-     def list_windows(task):
+     def list_windows(_action,task):
       task.checkpoint(); import os
       windows=[w for w in self.window_manager.list_windows() if w.process_id!=os.getpid()]
       return "Visible windows:\n"+"\n".join(f"{w.title} (PID {w.process_id})" for w in windows[:50])
@@ -427,65 +518,65 @@ if QMainWindow:
     elif action.tool in ("desktop.window.focus","desktop.window.close"):
      identity=targets[index]["window"]
      if action.tool.endswith("focus"):
-      def focus_window(task,identity=identity):task.checkpoint(); return f"Focused window: {self.window_manager.focus(identity)}"
+      def focus_window(_action,task,identity=identity):task.checkpoint(); return f"Focused window: {self.window_manager.focus(identity)}"
       handlers[action.tool+f"#{index}"]=focus_window
      else:
-      def close_window(task,identity=identity):
+      def close_window(_action,task,identity=identity):
        task.checkpoint(); result=self.window_manager.request_close(identity)
        return result.describe()
       handlers[action.tool+f"#{index}"]=close_window
     elif action.tool=="desktop.shortcut":
      identity=targets[index]["window"]; shortcut_name=action.args["name"]
-     def send_key(task,identity=identity,shortcut_name=shortcut_name):
+     def send_key(_action,task,identity=identity,shortcut_name=shortcut_name):
       task.checkpoint(); return DesktopAutomation(self.window_manager).shortcut(shortcut_name,identity)
      handlers[action.tool+f"#{index}"]=send_key
     elif action.tool=="desktop.type_text":
      identity=targets[index]["window"]; text=action.args["text"]
-     def type_text(task,identity=identity,text=text):
+     def type_text(_action,task,identity=identity,text=text):
       task.checkpoint(); return DesktopAutomation(self.window_manager).type_text(text,identity,task)
      handlers[action.tool+f"#{index}"]=type_text
     elif action.tool=="browser.navigate":
      url=action.args["url"]
-     def navigate(task,url=url):
+     def navigate(_action,task,url=url):
       task.checkpoint(); self.browser_thread.submit("launch",wait=True); return self.browser_thread.submit("navigate",url,wait=True)
      handlers[action.tool+f"#{index}"]=navigate
     elif action.tool=="browser.read":
-     def read(task):
+     def read(_action,task):
       task.checkpoint(); text=self.browser_thread.submit("read",wait=True); return f"Page text read locally ({len(text)} characters); content was not stored or sent."
      handlers[action.tool+f"#{index}"]=read
     elif action.tool=="desktop.screenshot":
      destination=targets[index]["target"]
-     def screenshot(task,destination=destination):
+     def screenshot(_action,task,destination=destination):
       task.checkpoint(); DesktopAutomation().screenshot(destination)
       if not destination.is_file():raise OSError("Screenshot output was not created")
       return "Screenshot saved locally."
      handlers[action.tool+f"#{index}"]=screenshot
     elif action.tool=="filesystem.create_folder":
      target=targets[index]["target"]
-     def create_folder(task,target=target):task.checkpoint(); SafeFileManager([target.parent]).create_folder(target); return f"Folder created: {target}"
+     def create_folder(_action,task,target=target):task.checkpoint(); SafeFileManager([target.parent]).create_folder(target); return f"Folder created: {target}"
      handlers[action.tool+f"#{index}"]=create_folder
     elif action.tool=="filesystem.create_file":
      target=targets[index]["target"]; content=action.args["content"]
-     def create_file(task,target=target,content=content):SafeFileManager([target.parent]).create_file(target,content,task); return f"File created: {target}"
+     def create_file(_action,task,target=target,content=content):SafeFileManager([target.parent]).create_file(target,content,task); return f"File created: {target}"
      handlers[action.tool+f"#{index}"]=create_file
     elif action.tool=="filesystem.search":
      root=targets[index]["root"]; query=action.args["query"]; kind=action.args["kind"]
-     def search_files(task,root=root,query=query,kind=kind):
+     def search_files(_action,task,root=root,query=query,kind=kind):
       result=SafeFileManager([root]).search(root,query,kind,task=task); names=result["matches"][:20]
       return f"Found {len(result['matches'])} match(es), visited {result['visited_entries']} entries; truncated={result['truncated']}.\n"+"\n".join(names)
      handlers[action.tool+f"#{index}"]=search_files
     elif action.tool=="filesystem.info":
      source=targets[index]["source"]; root=targets[index]["root"]
-     def file_info(task,source=source,root=root):task.checkpoint(); return str(SafeFileManager([root]).info(source))
+     def file_info(_action,task,source=source,root=root):task.checkpoint(); return str(SafeFileManager([root]).info(source))
      handlers[action.tool+f"#{index}"]=file_info
     elif action.tool=="filesystem.rename_file":
      source=targets[index]["source"]; target=targets[index]["target"]; new_name=action.args["new_name"]
-     def rename_file(task,source=source,target=target,new_name=new_name):SafeFileManager([source.parent]).rename_file(source,new_name,task); return f"Renamed to: {target}"
+     def rename_file(_action,task,source=source,target=target,new_name=new_name):SafeFileManager([source.parent]).rename_file(source,new_name,task); return f"Renamed to: {target}"
      handlers[action.tool+f"#{index}"]=rename_file
     elif action.tool in ("filesystem.copy_file","filesystem.move_file"):
      source=targets[index]["source"]; target=targets[index]["target"]; roots=[source.parent,target.parent]
      operation=SafeFileManager(roots).copy_file if action.tool.endswith("copy_file") else SafeFileManager(roots).move_file
-     def transfer_file(task,operation=operation,source=source,target=target):operation(source,target,task); return f"File operation completed: {target}"
+     def transfer_file(_action,task,operation=operation,source=source,target=target):operation(source,target,task); return f"File operation completed: {target}"
      handlers[action.tool+f"#{index}"]=transfer_file
    dispatch={}
    for index,action in enumerate(prepared):dispatch[(index,action.tool)]=handlers[action.tool+f"#{index}"]
@@ -713,8 +804,8 @@ if QMainWindow:
   def stop_speaking(self):
    self._speak_cancel.set(); self.voice_status.setText("Stopping speech at the next sentence/chunk boundary…")
   def desktop(self):
-   w,l=self.page("Desktop Control"); l.addWidget(_wrapped_label("Windows operations are restricted to user-selected allowlisted apps/windows. Input and close actions need per-action approval; no shell execution."))
-   detect=QPushButton("Detect installed apps"); add=QPushButton("Add executable to launch allowlist…"); remove=QPushButton("Remove selected allowlisted app"); launch=QPushButton("Launch selected allowlisted app (approval)"); self.allowed_app_list=QListWidget(); self.detected_app_list=QListWidget(); self.desktop_status=_wrapped_label("Windows-only controls require Windows and optional pywin32/PyAutoGUI.")
+   w,l=self.page("Desktop Control"); l.addWidget(_wrapped_label("Desktop operations are restricted to user-selected allowlisted apps/windows. Input and close actions need per-action approval; no shell execution."))
+   detect=QPushButton("Detect installed apps"); add=QPushButton("Add executable to launch allowlist…"); remove=QPushButton("Remove selected allowlisted app"); launch=QPushButton("Launch selected allowlisted app (approval)"); self.allowed_app_list=QListWidget(); self.detected_app_list=QListWidget(); self.desktop_status=_wrapped_label("Application discovery supports Windows, macOS, and Linux; window input controls need Windows and optional pywin32/PyAutoGUI.")
    l.addWidget(detect); l.addWidget(self.detected_app_list); l.addWidget(add); l.addWidget(remove); l.addWidget(self.allowed_app_list); l.addWidget(launch)
    detect.clicked.connect(self.detect_apps); add.clicked.connect(self.add_allowed_app); remove.clicked.connect(self.remove_allowed_app); launch.clicked.connect(self.launch_allowed_app); self.refresh_allowed_apps()
    self.windows_list=QListWidget(); refresh_windows=QPushButton("Refresh visible windows"); focus=QPushButton("Focus selected window (approval)"); close=QPushButton("Request close selected window (approval)"); shortcut=QPushButton("Send safe keyboard shortcut (approval)"); type_button=QPushButton("Type approved text into active window…"); click=QPushButton("Click at current pointer location (approval)"); move=QPushButton("Move pointer to entered coordinates (approval)")
@@ -731,7 +822,7 @@ if QMainWindow:
    for name,path in self.application_launcher.list_allowed().items():
     item=QListWidgetItem(f"{name} — {path}"); item.setData(256,name); self.allowed_app_list.addItem(item)
   def detect_apps(self):
-   self.desktop_status.setText("Scanning Windows installed-app metadata and Start Menu shortcuts…")
+   self.desktop_status.setText("Scanning installed-app metadata and platform application locations…")
    self.start_worker(lambda:json.dumps([{"name":app.name,"path":str(app.executable)} for app in self.application_launcher.detect_installed()],ensure_ascii=False),self.show_detected_apps,lambda e:self.desktop_status.setText("App detection unavailable: "+e))
   def show_detected_apps(self,text):
    self.detected_app_list.clear()

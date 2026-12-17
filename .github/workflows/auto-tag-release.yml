@@ -1,0 +1,60 @@
+# Keep the release number and tag in lockstep after changes land on main.
+# The tag is the only event that starts the existing Windows Release workflow.
+name: Automatic version tag
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "app/**"
+      - "tests/**"
+      - "app/version.py"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: automatic-version-tag-main
+  cancel-in-progress: false
+
+jobs:
+  bump-and-tag:
+    name: Bump version and push release tag
+    if: ${{ !contains(github.event.head_commit.message, '[skip ci]') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Decide and apply the next version
+        id: bump
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/bump_version.py --github-output "$GITHUB_OUTPUT"
+
+      - name: Commit automatic version references as GitHub Actions
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/version.py app/__init__.py installer.iss CHANGELOG.md README.md
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: bump version to v${VERSION} [skip ci]"
+          fi
+
+      - name: Push the version commit and tag
+        env:
+          VERSION: ${{ steps.bump.outputs.version }}
+        run: |
+          git tag -a "v${VERSION}" -m "ROHAN DESKTOP AI ${VERSION}"
+          git push origin HEAD:main "v${VERSION}"
