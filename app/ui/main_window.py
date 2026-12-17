@@ -320,7 +320,7 @@ if QMainWindow:
    """Confirm both the allowlist write and the one requested launch target."""
    path=str(detected.executable)
    box=QMessageBox(self); box.setWindowTitle("Desktop Control"); box.setTextFormat(Qt.TextFormat.PlainText)
-   box.setText(f"{requested} পাওয়া গেছে at [{path}]। এটা Desktop Control-এ যুক্ত করে এখনই খুলবো?")
+   box.setText(f"{requested} পাওয়া গেছে at {path}। এটা Desktop Control-এ যুক্ত করে এখনই খুলবো?")
    confirm=box.addButton("যুক্ত করুন ও খুলুন",QMessageBox.ButtonRole.AcceptRole)
    box.addButton("বাতিল",QMessageBox.ButtonRole.RejectRole); box.exec()
    return box.clickedButton() is confirm
@@ -337,7 +337,9 @@ if QMainWindow:
      if detected is None:
       self._desktop_detection_failure(requested,"No applications are allowlisted. Add an executable in Desktop Control first.\n"+f"{requested} ইনস্টল করা অ্যাপ হিসেবে পাওয়া যায়নি।")
       return None,""
-     if not self._confirm_detected_app(requested,detected):return None,""
+     if not self._confirm_detected_app(requested,detected):
+      self._desktop_detection_failure(requested,"No applications are allowlisted. Add an executable in Desktop Control first.\nThe detected application was not added.")
+      return None,""
      try:
       # The alias is the validated model label, while the executable path is discovered by the
       # fixed catalogue and explicitly approved by the user.  Persist through the same setting
@@ -425,6 +427,10 @@ if QMainWindow:
    if pending is None:
     self._pending_actions.clear(); return False
    self._pending_actions.store(pending)
+   # Clear the UI-facing reference before callbacks run as well as clearing the session inside
+   # PendingActionSession.consume(). A callback failure or a modal rejection must not leave a
+   # second affirmative message able to replay the original plan.
+   self._pending_action=None
    def approve(stored):
     self._record_pending_reply(text,stored.get("conversation_id")); self._execute_prepared_plan(stored)
    def cancel(stored):
@@ -482,6 +488,9 @@ if QMainWindow:
     self._execute_prepared_plan(pending); return
    self.notify("Plan is waiting for your approval. Type yes or না.",10000)
   def _execute_prepared_plan(self,pending):
+   # The per-action permission dialog is the last approval boundary.  Whether it is accepted or
+   # rejected, the plan-level pending state must already be gone before the modal opens.
+   self._pending_action=None; self._pending_actions.clear()
    plan=pending["plan"]; prepared=pending["prepared"]; targets=pending["targets"]; bindings=pending["bindings"]
    approvals=set(); permissions=PermissionEngine(self.approve_action,self.db)
    for index,action in enumerate(prepared):
@@ -982,10 +991,11 @@ if QMainWindow:
    unsigned=QCheckBox("Allow updates without a signature (only if this build has no key)")
    unsigned.setChecked(self.db.setting("allow_unsigned_updates","0")=="1")
    for control in (check,install,cancel,unsigned):l.addWidget(control)
-   check.clicked.connect(lambda:self.start_update_check(force=False))
+   check.clicked.connect(lambda:self.start_update_check(force=True))
    install.clicked.connect(self.install_update)
    cancel.clicked.connect(self.cancel_update)
    unsigned.toggled.connect(lambda on:self.db.set_setting("allow_unsigned_updates","1" if on else "0"))
+   self.update_check_button=check
    self.update_install_button=install; install.setEnabled(False)
    cached=self._update_engine_instance().client.cached_result()
    if cached is not None:
@@ -1003,8 +1013,7 @@ if QMainWindow:
    engine.allow_unsigned=self.db.setting("allow_unsigned_updates","0")=="1"
    if hasattr(self,"update_status"):self.update_status.setText("Checking GitHub Releases…")
    if self.current_settings_key()!="Update Center":self.open_settings("Update Center")
-   self.start_worker(lambda:engine.check(force=force),self.update_checked_noop,lambda e:self.update_failed(str(e)))
-  def update_checked_noop(self,result):pass
+   self.start_worker(lambda:engine.check(force=force),self.show_update_result,lambda e:self.update_failed(str(e)))
   def update_stage_event(self,stage):
    # Called from a worker thread; the signal hop keeps Qt single-threaded.
    try:self.task_events.changed.emit("update:"+stage.icon()+" "+stage.name, stage.detail[:300])
