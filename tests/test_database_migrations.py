@@ -21,7 +21,7 @@ def test_v1_usage_schema_migrates_and_preserves_data(tmp_path):
  migrated=Database(path)
  assert migrated.usage()==[{'provider':'Groq','requests':3,'reported_tokens':42,'estimated_tokens':0}]
  assert migrated.tasks()[0]['updated_at']==migrated.tasks()[0]['created_at']
- with sqlite3.connect(path) as db: assert db.execute('PRAGMA user_version').fetchone()[0]==2
+ with sqlite3.connect(path) as db: assert db.execute('PRAGMA user_version').fetchone()[0]==3
  live=Database(tmp_path/'restore-target.db'); live.restore(legacy)
  assert live.usage()==[{'provider':'Groq','requests':3,'reported_tokens':42,'estimated_tokens':0}]
  assert live.tasks()[0]['updated_at']==live.tasks()[0]['created_at']

@@ -23,17 +23,21 @@ from app.utils.paths import data_dir
 from app import version as app_version
 from app.updater import UpdateEngine, running_mode
 from app.ui.window_geometry import DEFAULT_WINDOW_SIZE, MIN_WINDOW_SIZE, resolve_geometry
+from app.ui import strings
 
 _QT_IMPORT_ERROR=None
 try:
  from PySide6.QtCore import QThread, Signal, QObject, Qt, QSettings, QRect
  from PySide6.QtGui import QPixmap, QGuiApplication
- from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QHBoxLayout,QVBoxLayout,QListWidget,QStackedWidget,QLabel,QPushButton,QLineEdit,QTextEdit,QComboBox,QMessageBox,QInputDialog,QListWidgetItem,QFileDialog,QCheckBox)
+ from PySide6.QtWidgets import (QApplication,QMainWindow,QWidget,QVBoxLayout,QListWidget,QStackedWidget,QLabel,QPushButton,QLineEdit,QTextEdit,QComboBox,QMessageBox,QInputDialog,QListWidgetItem,QFileDialog,QCheckBox)
 except ImportError as exc:
  QMainWindow=None
  _QT_IMPORT_ERROR=str(exc)
 
 if QMainWindow:
+ from app.ui import theme
+ from app.ui.components import BusySwitch, ChatPage, SettingsNav, Sidebar
+ from app.ui.shell import ShellMixin
  class TaskEventBridge(QObject):
   changed=Signal(str,str)
  class Worker(QThread):
@@ -97,7 +101,7 @@ if QMainWindow:
   # typical screen -- which is why Windows Snap used to maximise instead.
   label=QLabel(text); label.setWordWrap(True); return label
 
- class MainWindow(QMainWindow):
+ class MainWindow(ShellMixin,QMainWindow):
   def __init__(self):
    super().__init__(); self.db=Database();
    try:stored_apps=json.loads(self.db.setting("allowed_apps","{}"))
@@ -107,12 +111,13 @@ if QMainWindow:
    # page is built, by _restore_window_geometry() (real screen geometry,
    # saved-geometry validation, centred default).  Resizing before the
    # layouts exist let the widest page dictate the window size at show().
-   self.setStyleSheet("QMainWindow,QWidget{background:#111827;color:#e5e7eb;font:14px 'Segoe UI'} QListWidget{background:#0b1220;border:0;padding:8px} QListWidget::item{padding:12px;border-radius:6px} QListWidget::item:selected{background:#2563eb} QPushButton{background:#2563eb;border:0;padding:9px 14px;border-radius:6px} QLineEdit,QTextEdit,QComboBox{background:#1f2937;border:1px solid #374151;padding:8px;border-radius:5px}")
-   root=QHBoxLayout(); shell=QWidget(); shell.setLayout(root); self.setCentralWidget(shell)
-   self.nav=QListWidget(); self.nav.setFixedWidth(190); self.pages=QStackedWidget(); root.addWidget(self.nav); root.addWidget(self.pages,1)
+   theme.install(QApplication.instance()); self.setWindowIcon(theme.app_icon())
+   self.lang=strings.language_code(self.db.setting("language",strings.DEFAULT_LANGUAGE_SETTING)); self.current_conversation_id=None; self.compose_mode="chat"; self._chat_busy=False; self._pending_conversation=None; self._pending_provider=""; self._listening=False
+   self.sidebar=Sidebar(); self.settings_nav=SettingsNav(); self.nav=self.settings_nav.nav; self.pages=QStackedWidget(); self.assemble_shell()
+   # "AI Chat" is the chat screen itself (page 1, hidden from the settings list); every other page is a settings section.
    for name,builder in [("Dashboard",self.dashboard),("AI Chat",self.chat),("API Manager",self.api_manager),("Models",self.models),("Tasks",self.tasks),("Permissions",self.permissions),("Voice",self.voice),("Desktop Control",self.desktop),("Browser",self.browser),("Update Center",self.update_center),("History & Settings",self.settings)]:
-    self.nav.addItem(name); self.pages.addWidget(builder())
-   self.nav.currentRowChanged.connect(self.pages.setCurrentIndex); self.nav.setCurrentRow(0)
+    self.add_page(name,builder())
+   self.nav.currentRowChanged.connect(self.pages.setCurrentIndex); self.finish_shell()
    self._restore_window_geometry()
   def _window_settings(self):
    # One QSettings location for the saved main-window geometry/state.
@@ -176,7 +181,7 @@ if QMainWindow:
    worker.finished.connect(lambda w=worker:self._workers.remove(w) if w in self._workers else None)
    worker.start(); return worker
   def page(self,title):
-   w=QWidget(); l=QVBoxLayout(w); h=QLabel(title); h.setStyleSheet("font-size:24px;font-weight:600"); l.addWidget(h); return w,l
+   w=QWidget(); l=QVBoxLayout(w); l.setSpacing(10); h=QLabel(title); h.setObjectName("pageTitle"); h.setFont(theme.serif_font(28)); h.setContentsMargins(0,0,0,8); l.addWidget(h); return w,l
   def dashboard(self):
    w,l=self.page("ROHAN DESKTOP AI"); l.addWidget(QLabel("Local-first desktop assistant · No hosted backend")); l.addWidget(QLabel("Database: Local SQLite · Telemetry: Disabled"));
    for n in CONFIGS: l.addWidget(QLabel(f"{n}: credential {'configured' if self._credential_exists(n) else 'not configured'}"))
@@ -198,10 +203,10 @@ if QMainWindow:
   def add_key(self,status):
    value,ok=QInputDialog.getText(self,"Add API key","Paste provider API key:",QLineEdit.Password)
    if ok and value:
-    try: CredentialManager().save(self.provider.currentText(),value); status.setText("Saved securely. Key is not displayed or logged.")
+    try: CredentialManager().save(self.provider.currentText(),value); status.setText("Saved securely. Key is not displayed or logged."); self.refresh_chat_chrome()
     except Exception as e: status.setText(str(e))
   def remove_key(self,status):
-   try: CredentialManager().delete(self.provider.currentText()); status.setText("Credential removed from OS vault.")
+   try: CredentialManager().delete(self.provider.currentText()); status.setText("Credential removed from OS vault."); self.refresh_chat_chrome()
    except Exception as e: status.setText(str(e))
   def test_provider(self,status):
    name=self.provider.currentText(); status.setText("Testing model-list endpoint…")
@@ -225,39 +230,42 @@ if QMainWindow:
    item=self.model_list.currentItem()
    if item:
     provider=self.model_provider.currentText(); self.db.set_setting("default_model",item.text()); self.db.set_setting("default_provider",provider)
-    self.model_status.setText(f"Saved default: {provider} / {item.text()}")
+    self.model_status.setText(f"Saved default: {provider} / {item.text()}"); self.refresh_chat_chrome()
   def chat(self):
-   w,l=self.page("AI Chat"); l.addWidget(_wrapped_label("Privacy: when you send, your prompt and recent conversation context go to the selected AI provider over HTTPS. No local files are attached automatically.")); self.chatlog=QTextEdit(); self.chatlog.setReadOnly(True); self.chat_input=QLineEdit(); self.chat_input.setPlaceholderText("বাংলা বা English-এ লিখুন…")
-   send=QPushButton("Send chat"); plan=QPushButton("Plan local actions…"); self.plan_button=plan; clear=QPushButton("Clear conversation history"); l.addWidget(self.chatlog,1); l.addWidget(self.chat_input); l.addWidget(send); l.addWidget(plan); l.addWidget(clear)
-   self.chat_status=_wrapped_label(""); l.addWidget(self.chat_status); send.clicked.connect(self.send_chat); plan.clicked.connect(self.plan_command); self.chat_input.returnPressed.connect(self.send_chat); clear.clicked.connect(self.confirm_clear_history)
-   for m in self.db.messages(): self.chatlog.append(m["role"].title()+": "+m["content"])
-   return w
+   page=ChatPage(); self.chat_page=page; self.transcript=page.transcript; self.chat_input=page.composer.edit; self.chat_status=page.status; self.plan_button=BusySwitch(page.composer)
+   return page
+  def _key_ready(self,provider):
+   # Nothing is sent without a stored key; say so instead of starting a request that can only fail.
+   if self._credential_exists(provider):return True
+   self.chat_status.setText(self.t("no_key_status",provider=provider)); self.chat_page.show_banner(True,self.t("banner_no_key",provider=provider)); return False
   def send_chat(self):
    text=self.chat_input.text().strip()
    if not text:return
-   if getattr(self,"_chat_busy",False):
-    self.chat_status.setText("A chat request is already in progress; wait for it to finish or use Emergency Stop.")
-    return
-   self._chat_busy=True
+   if self._chat_busy:
+    self.chat_status.setText(self.t("busy")); return
    name=self.db.setting("default_provider","Groq"); model=self.db.setting("default_model","") or None
    if name not in CONFIGS:name="Groq"
-   self.db.add_message("user",text); self.chatlog.append("You: "+text); self.chat_input.clear()
+   if not self._key_ready(name):return
    try:engine=AIEngine(CredentialManager(),name,model)
-   except Exception as exc:self._chat_busy=False; self.chat_status.setText("Provider setup error: "+str(exc)); return
-   messages=self.db.messages()
+   except Exception as exc:self.chat_status.setText("Provider setup error: "+str(exc)); return
+   cid=self.ensure_conversation(text); self._chat_busy=True; self._pending_conversation=cid; self._pending_provider=name
+   self.db.add_message("user",text,cid); self.transcript.add_user(text); self.chat_input.clear(); self.chat_status.setText(""); self.chat_page.composer.set_busy(True)
+   messages=self.db.messages(conversation_id=cid)
    prompt_text=SYSTEM+"".join(m["content"] for m in messages)
-   self.chat_status.setText("Waiting for "+name+"…")
-   self.start_worker(lambda:engine.chat(messages),lambda reply:self.chat_reply(reply,name,engine.last_usage,prompt_text),lambda error:self.handle_chat_failure(error,name,messages,prompt_text))
+   self.transcript.show_thinking(self.t("thinking",provider=name)); self.refresh_chat_list()
+   self.start_worker(lambda:engine.chat(messages),lambda reply:self.chat_reply(reply,name,engine.last_usage,prompt_text,cid),lambda error:self.handle_chat_failure(error,name,messages,prompt_text,cid))
   def plan_command(self):
    command=self.chat_input.text().strip()
    if not command:return
    provider=self.db.setting("default_provider","Groq"); model=self.db.setting("default_model","") or None
    if provider not in CONFIGS:provider="Groq"
+   if not self._key_ready(provider):return
    try:engine=AIEngine(CredentialManager(),provider,model)
    except Exception as exc:QMessageBox.warning(self,"Provider setup",str(exc)); return
-   if hasattr(self,"plan_button"):self.plan_button.setEnabled(False)
-   self.statusBar().showMessage("Preparing a structured proposal; no action is executing.")
-   self.start_worker(lambda:json.dumps(engine.plan(command).to_dict(),ensure_ascii=False),lambda raw:self.review_plan(raw,command,provider,engine),lambda error:self.plan_failed(error,command,provider,engine))
+   cid=self.ensure_conversation(command); self.db.add_message("user",command,cid); self.transcript.add_user(command); self.chat_input.clear(); self.chat_status.setText("")
+   self.plan_button.setEnabled(False); self.transcript.show_thinking(self.t("thinking",provider=provider)); self.refresh_chat_list()
+   self.notify(self.t("plan_preparing"),6000)
+   self.start_worker(lambda:json.dumps(engine.plan(command).to_dict(),ensure_ascii=False),lambda raw:self.review_plan(raw,command,provider,engine,cid),lambda error:self.plan_failed(error,command,provider,engine))
   def prepare_plan_action(self,action):
    from pathlib import Path
    tool=action.tool
@@ -313,21 +321,22 @@ if QMainWindow:
     return {"target":target},f"Capture screenshot locally: {target}"
    return {},action.describe()
   def plan_failed(self,error,command,provider,engine):
-   self.plan_button.setEnabled(True)
+   self.plan_button.setEnabled(True); self.transcript.hide_thinking()
    if engine.response_received:
     usage=engine.last_usage
     if usage.get("available"):self.db.record_usage(provider,usage.get("prompt_tokens"),usage.get("completion_tokens"),reported_total=usage.get("total_tokens"))
     else:self.db.record_usage(provider,estimated_tokens=rough_token_estimate(command+engine.last_response_text))
    QMessageBox.warning(self,"Plan unavailable",error)
-  def review_plan(self,raw,command,provider,engine):
-   self.plan_button.setEnabled(True)
+  def review_plan(self,raw,command,provider,engine,conversation_id=None):
+   self.plan_button.setEnabled(True); self.transcript.hide_thinking()
    try:plan=parse_plan(raw)
    except Exception as exc:QMessageBox.warning(self,"Unsafe/invalid plan",str(exc)); return
    usage=engine.last_usage
    if usage.get("available"):self.db.record_usage(provider,usage.get("prompt_tokens"),usage.get("completion_tokens"),reported_total=usage.get("total_tokens"))
    else:self.db.record_usage(provider,estimated_tokens=rough_token_estimate(command+raw))
-   self.db.add_message("user",command); self.db.add_message("assistant","Proposed actions: "+plan.summary)
-   self.chatlog.append("You (plan request): "+command); self.chatlog.append("Proposed plan: "+plan.summary)
+   proposal=self.t("plan_prefix")+plan.summary; self.db.add_message("assistant",proposal,conversation_id)
+   if conversation_id in (None,self.current_conversation_id):self.transcript.add_assistant(proposal,plain=True)
+   self.refresh_chat_list()
    if not plan.actions:
     QMessageBox.information(self,"No action",plan.summary+"\nNothing was queued or executed."); return
    prepared=[]; targets={}; details=[]
@@ -343,7 +352,7 @@ if QMainWindow:
    except Exception as exc:QMessageBox.warning(self,"Window target missing",str(exc)); return
    prompt="Summary: "+plan.summary+"\n\nProposed actions:\n"+"\n".join(f"{i+1}. {item}" for i,item in enumerate(details))+"\n\nApproved window identities are re-checked immediately before execution: a closed, reused, or retitled window cancels the action.\nNothing has run yet. External submission and shell commands are not supported."
    if QMessageBox.question(self,"Review AI task plan",prompt,QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:
-    self.statusBar().showMessage("Plan rejected; no actions were executed.",8000); return
+    self.notify("Plan rejected; no actions were executed.",8000); return
    approvals=set(); permissions=PermissionEngine(self.approve_action,self.db)
    for index,action in enumerate(prepared):
     tool=action.tool; context=targets[index]
@@ -362,7 +371,7 @@ if QMainWindow:
     action_description=action.describe()
     if tool=="filesystem.create_file":action_description="Create file with exact plain-text content:\n"+action.args["content"]
     if not permissions.authorize(action_description,risk,target):
-     self.statusBar().showMessage("Action rejected; queued task cancelled before execution.",8000); return
+     self.notify("Action rejected; queued task cancelled before execution.",8000); return
     approvals.add(index)
    handlers={}
    for index,action in enumerate(prepared):
@@ -447,41 +456,42 @@ if QMainWindow:
    executor=TaskExecutor(dispatch,preconditions)
    try:
     task_id=self.task_manager.submit(plan.summary,lambda task:executor.execute(plan,task,approvals))
-    self.refresh_tasks(); self.statusBar().showMessage("Approved plan queued: "+task_id,8000)
+    self.refresh_tasks(); self.notify("Approved plan queued: "+task_id,8000)
    except Exception as exc:QMessageBox.warning(self,"Could not queue plan",str(exc))
-  def chat_reply(self,text,provider_name=None,usage=None,prompt_text=""):
-   self._chat_busy=False
-   if hasattr(self,"chat_status"):self.chat_status.setText("Reply received from "+(provider_name or "provider")+" and stored locally.")
-   self.db.add_message("assistant",text); self.chatlog.append("Assistant: "+text)
+  def chat_reply(self,text,provider_name=None,usage=None,prompt_text="",conversation_id=None):
+   cid=conversation_id if conversation_id is not None else self._pending_conversation
+   self._chat_busy=False; self._pending_conversation=None; self.chat_page.composer.set_busy(False); self.transcript.hide_thinking(); self.chat_status.setText("")
+   self.db.add_message("assistant",text,cid)
+   if cid is None or cid==self.current_conversation_id:self.transcript.add_assistant(text)
+   self.refresh_chat_list()
    if hasattr(self,"voice_speak_replies") and self.voice_speak_replies.isChecked() and text.strip():
     self.speak_text(text,"Auto-speech: ")
    if provider_name and usage is not None:
     if usage.get("available"):self.db.record_usage(provider_name,usage.get("prompt_tokens"),usage.get("completion_tokens"),reported_total=usage.get("total_tokens"))
     else:self.db.record_usage(provider_name,estimated_tokens=rough_token_estimate(prompt_text+text))
-  def handle_chat_failure(self,error,failed_provider,messages,prompt_text):
-   self._chat_busy=False
-   self.chatlog.append("Error: "+error)
-   if hasattr(self,"chat_status"):self.chat_status.setText(f"{failed_provider} request failed: "+error)
+  def handle_chat_failure(self,error,failed_provider,messages,prompt_text,conversation_id=None):
+   self._chat_busy=False; self.chat_page.composer.set_busy(False); self.transcript.hide_thinking(); self.chat_status.setText("")
+   if conversation_id in (None,self.current_conversation_id):self.transcript.add_note(f"{failed_provider}: {error}",error=True)
    try:
     credentials=CredentialManager(); alternatives=[name for name in CONFIGS if name!=failed_provider and credentials.get(name)]
    except Exception:return
    if not alternatives:return
    choice,ok=QInputDialog.getItem(self,"Provider failover consent",f"{failed_provider} failed. Select an alternative only if you agree to send this conversation to that different provider. No prompt is sent until model selection and confirmation.",alternatives,0,False)
-   if ok and choice:self.start_worker(lambda:", ".join(AIEngine(credentials,choice).list_models()),lambda model_text:self.fallback_models_ready(model_text,choice,credentials,messages,prompt_text),lambda e:self.chatlog.append("Alternative provider unavailable: "+e))
+   if ok and choice:self.start_worker(lambda:", ".join(AIEngine(credentials,choice).list_models()),lambda model_text:self.fallback_models_ready(model_text,choice,credentials,messages,prompt_text),lambda e:self.transcript.add_note("Alternative provider unavailable: "+e,error=True))
   def fallback_models_ready(self,model_text,provider,credentials,messages,prompt_text):
    models=[line for line in model_text.splitlines() if line]
    if not models:QMessageBox.warning(self,"No models","Alternative provider returned no available models."); return
    model,ok=QInputDialog.getItem(self,"Choose fallback model",f"The user-selected provider {provider} will receive the existing conversation after this selection.",models,0,False)
    if not ok or not model:return
    if QMessageBox.question(self,"Confirm data routing",f"Send the existing conversation to {provider} using model {model}? This is a separate provider; its own terms/retention apply and charges may apply under your account. The app cannot guarantee a free tier.",QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return
-   engine=AIEngine(credentials,provider,model); self.chatlog.append(f"Retrying once through user-approved provider {provider}…")
-   self.start_worker(lambda:engine.chat(messages),lambda reply:self.chat_reply(reply,provider,engine.last_usage,prompt_text),lambda e:self.chatlog.append("Fallback request failed: "+e))
-  def clear_chat(self): self.db.clear_history(); self.chatlog.clear()
+   engine=AIEngine(credentials,provider,model); self.transcript.add_note(f"Retrying once through user-approved provider {provider}…"); self.transcript.show_thinking(self.t("thinking",provider=provider))
+   self.start_worker(lambda:engine.chat(messages),lambda reply:self.chat_reply(reply,provider,engine.last_usage,prompt_text),lambda e:(self.transcript.hide_thinking(),self.transcript.add_note("Fallback request failed: "+e,error=True)))
+  def clear_chat(self): self.db.clear_history(); self.new_chat()
   def on_task_changed(self,task_id,status):
    if hasattr(self,"task_list"):self.refresh_tasks()
    if status in ("completed","failed","cancelled"):
     item=next((t for t in self.task_manager.snapshot() if t["id"]==task_id),None)
-    self.statusBar().showMessage(f"Task {status}: {item['title'] if item else task_id}",10000)
+    self.notify(f"Task {status}: {item['title'] if item else task_id}",10000)
   def tasks(self):
    w,l=self.page("Task Manager"); l.addWidget(_wrapped_label("Local task history. Only application-owned, permission-checked actions may be submitted; AI text is never executed."))
    self.task_list=QListWidget(); self.task_details=QTextEdit(); self.task_details.setReadOnly(True); refresh=QPushButton("Refresh task history"); cancel=QPushButton("Cancel selected running task"); pause=QPushButton("Pause selected task"); resume=QPushButton("Resume selected task"); emergency=QPushButton("EMERGENCY STOP · cancel active tasks and close isolated browser")
@@ -528,11 +538,11 @@ if QMainWindow:
    for worker in list(self._workers):worker.cancel()
    for worker in list(self._workers):
     if not worker.wait(50000):
-     self.statusBar().showMessage("A background operation is still unwinding; close again after it exits."); event.ignore(); return
+     self.notify("A background operation is still unwinding; close again after it exits."); event.ignore(); return
    if self.browser_thread.isRunning():
     self.browser_thread.stop_requested.set(); self.browser_thread.commands.put(("shutdown","",None,None))
     if not self.browser_thread.wait(20000):
-     self.statusBar().showMessage("Browser is still shutting down; close again after it exits."); event.ignore(); return
+     self.notify("Browser is still shutting down; close again after it exits."); event.ignore(); return
    # Only reached when the window really is closing (the ignore() paths
    # above return first), so the size/position saved here is the user's
    # actual last window, maximised/snapped state included.
@@ -591,11 +601,11 @@ if QMainWindow:
    self.voice_engine=OfflineVoice(model_path); self.voice_model_status.setText("Offline model path: "+path)
    self.db.set_setting("voice_model_path",str(model_path))
   def start_listening(self):
-   self._listen_cancel.clear(); self.voice_status.setText("Listening locally… audio is not uploaded.")
+   self._listen_cancel.clear(); self.voice_status.setText("Listening locally… audio is not uploaded."); self.set_listening(True)
    device=self.mic_choice.currentData()
-   self.start_worker(lambda:self.voice_engine.listen(7,self._listen_cancel,device),self.voice_result,lambda e:self.voice_status.setText("Voice unavailable/error: "+e))
+   self.start_worker(lambda:self.voice_engine.listen(7,self._listen_cancel,device),self.voice_result,self.voice_failed)
   def voice_result(self,text):
-   self.voice_status.setText("Recognized locally: "+(text or "(no speech recognized)"))
+   self.set_listening(False); self.voice_status.setText("Recognized locally: "+(text or "(no speech recognized)"))
    if not text or not hasattr(self,"chat_input"):return
    self.chat_input.setText(text)
    mode=self.voice_mode.currentData() if hasattr(self,"voice_mode") else "fill"
@@ -607,9 +617,9 @@ if QMainWindow:
    self._listen_cancel.set(); self.voice_status.setText("Stopping microphone capture…")
   def speak_text(self,text,prefix=""):
    self._speak_cancel.clear(); spoken=text
-   self.start_worker(lambda:self.voice_engine.speak(spoken,cancel_event=self._speak_cancel),lambda result:self.voice_status.setText(prefix+result),lambda e:self.voice_status.setText(prefix+"unavailable: "+e))
+   self.start_worker(lambda:self.voice_engine.speak(spoken,cancel_event=self._speak_cancel),lambda result:self.voice_status.setText(prefix+result),lambda e:(self.voice_status.setText(prefix+"unavailable: "+e),self.chat_status.setText(prefix+"unavailable: "+e)))
   def speak_selected(self):
-   text=self.chatlog.textCursor().selectedText() if hasattr(self,"chatlog") else ""
+   text=(self.transcript.selected_text() or self.transcript.last_assistant_text()) if hasattr(self,"transcript") else ""
    if not text:QMessageBox.information(self,"Text to speech","Select text in AI Chat first."); return
    self._speak_cancel.clear(); self.voice_status.setText("Speaking with local system speech engine…")
    self.start_worker(lambda:self.voice_engine.speak(text,cancel_event=self._speak_cancel),lambda result:self.voice_status.setText(result),lambda e:self.voice_status.setText("Speech error: "+e))
@@ -678,7 +688,7 @@ if QMainWindow:
    except Exception as exc:self.desktop_status.setText("Window enumeration unavailable: "+str(exc))
   def prepare_desktop_targets(self):
    self.refresh_windows()
-   self.pages.setCurrentIndex(next(i for i in range(self.nav.count()) if self.nav.item(i).text()=="Desktop Control"))
+   self.open_settings("Desktop Control")
    QMessageBox.information(self,"Select a target window","The proposed plan acts only on a window you select. Click Refresh visible windows, highlight the exact window, then retry the plan action."); return None,""
   def selected_window_safe(self):
    if not (hasattr(self,"windows_list") and self.windows_list.currentItem()):
@@ -814,8 +824,7 @@ if QMainWindow:
    engine=self._update_engine_instance()
    engine.allow_unsigned=self.db.setting("allow_unsigned_updates","0")=="1"
    if hasattr(self,"update_status"):self.update_status.setText("Checking GitHub Releases…")
-   if self.nav.currentItem() and self.nav.currentItem().text()!="Update Center":
-    self.pages.setCurrentIndex(next(i for i in range(self.nav.count()) if self.nav.item(i).text()=="Update Center"))
+   if self.current_settings_key()!="Update Center":self.open_settings("Update Center")
    self.start_worker(lambda:engine.check(force=force),self.update_checked_noop,lambda e:self.update_failed(str(e)))
   def update_checked_noop(self,result):pass
   def update_stage_event(self,stage):
@@ -862,16 +871,19 @@ if QMainWindow:
    self._update_cancel.set(); self.update_progress.setText("Cancelling after the current step…")
   def settings(self):
    w,l=self.page("Local Settings & Data"); l.addWidget(_wrapped_label("Application data is stored locally under the OS user-data directory. No cloud backup."))
-   self.language_choice=QComboBox(); self.language_choice.addItems(["English","বাংলা"]); self.language_choice.setCurrentText(self.db.setting("language","English")); l.addWidget(_wrapped_label("Preferred language (saved; full UI translation is not yet available)")); l.addWidget(self.language_choice)
-   save=QPushButton("Save language preference"); clear=QPushButton("Clear conversation history"); clear_tasks=QPushButton("Clear task history"); backup=QPushButton("Create local database backup…"); restore=QPushButton("Restore database backup…"); self.settings_status=_wrapped_label("")
+   self.language_choice=QComboBox(); self.language_choice.addItems(["English","বাংলা"]); self.language_choice.setCurrentText(self.db.setting("language",strings.DEFAULT_LANGUAGE_SETTING)); l.addWidget(_wrapped_label("Language of the sidebar and chat screen (these settings pages are still English).")); l.addWidget(self.language_choice)
+   self.name_edit=QLineEdit(self.db.setting("user_name","")); self.name_edit.setPlaceholderText(self.display_name()); l.addWidget(_wrapped_label("Your name, shown in the greeting (আপনার নাম). It stays on this computer.")); l.addWidget(self.name_edit)
+   save=QPushButton("Save preferences"); clear=QPushButton("Clear conversation history"); clear_tasks=QPushButton("Clear task history"); backup=QPushButton("Create local database backup…"); restore=QPushButton("Restore database backup…"); self.settings_status=_wrapped_label("")
    for control in (save,clear,clear_tasks,backup,restore,self.settings_status):l.addWidget(control)
-   save.clicked.connect(lambda:self.db.set_setting("language",self.language_choice.currentText()))
+   save.clicked.connect(self.save_preferences)
    clear.clicked.connect(self.confirm_clear_history); clear_tasks.clicked.connect(self.confirm_clear_tasks); backup.clicked.connect(self.create_backup); restore.clicked.connect(self.restore_backup)
    return w
+  def save_preferences(self):
+   self.db.set_setting("language",self.language_choice.currentText()); self.db.set_setting("user_name",self.name_edit.text().strip()); self.apply_language(); self.settings_status.setText("Preferences saved.")
   def confirm_clear_history(self):
    if QMessageBox.question(self,"Clear history","Permanently clear locally stored conversation history? Pending chat responses will be discarded in the UI.",QMessageBox.Yes|QMessageBox.No,QMessageBox.No)==QMessageBox.Yes:
     for worker in list(self._workers):worker.cancel()
-    self.db.clear_history(); self.chatlog.clear() if hasattr(self,"chatlog") else None; self.settings_status.setText("Conversation history cleared; canceled worker results will not be saved.")
+    self._chat_busy=False; self._pending_conversation=None; self.chat_page.composer.set_busy(False); self.db.clear_history(); self.new_chat(stay_in_settings=True); self.settings_status.setText("Conversation history cleared; canceled worker results will not be saved.")
   def confirm_clear_tasks(self):
    if any(t['status'] in ("pending","running","paused") for t in self.task_manager.snapshot()):
     QMessageBox.warning(self,"Tasks still active","Cancel or wait for all active tasks before clearing task history."); return
@@ -891,10 +903,7 @@ if QMainWindow:
    if QMessageBox.question(self,"Restore backup","Replace current local data from this backup? A pre-restore backup will be saved first.",QMessageBox.Yes|QMessageBox.No,QMessageBox.No)!=QMessageBox.Yes:return
    try:
     self.db.restore(path); self.settings_status.setText("Backup restored. Reopen app if pages show stale data.")
-    if hasattr(self,"chatlog"):
-     self.chatlog.clear()
-     for msg in self.db.messages():self.chatlog.append(msg["role"].title()+": "+msg["content"])
-    self.refresh_tasks(); self.refresh_permissions()
+    self.apply_language(); self.new_chat(stay_in_settings=True); self.refresh_tasks(); self.refresh_permissions()
    except Exception as exc:QMessageBox.warning(self,"Restore failed",str(exc))
 
 def launch():

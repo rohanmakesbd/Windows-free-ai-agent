@@ -23,6 +23,13 @@ usable without English fluency.
 
 ## Features
 
+### A calm, chat-first interface
+The app opens on a single chat screen: a greeting, one input box, and a sidebar with **New chat**,
+search, your list of chats, **Emergency stop** and **Settings**. Type a question and press Enter, or
+switch the box to **Computer task** to let the assistant propose desktop actions that always wait for
+your approval. The sidebar and chat screen come in Bengali (default) and English; choose the language
+and your name under Settings → General & data.
+
 ### Chat with the model you choose
 Three OpenAI-compatible provider adapters (Groq, OpenRouter, Cerebras) over HTTPS. Fetch the live
 model list, pick a default, test the connection, and chat in a background worker that never freezes
@@ -166,11 +173,12 @@ No speech model ships with the project. Download one that matches the language y
 
 ### First run
 
-1. Open **API Manager**, confirm the credential vault reads `WinVaultKeyring … secure`, then add
-   your own provider key. Never put a key in a file.
-2. Open **Models**, fetch the live list, and choose a default.
-3. Open **AI Chat** and send a short, non-sensitive message.
-4. Open **Update Center** to check for a newer release.
+1. Click the gear at the bottom of the sidebar to open **Settings**, choose **API keys** (the page
+   older documents call *API Manager*), confirm the credential vault reads `WinVaultKeyring … secure`,
+   then add your own provider key. Never put a key in a file.
+2. In Settings open **Models**, fetch the live list, and choose a default.
+3. Go back (the arrow, or Esc), type a short, non-sensitive message in the input box and press Enter.
+4. In Settings open **Updates** (*Update Center*) to check for a newer release.
 
 Guided walkthrough: [API keys and live testing](docs/API_KEYS_AND_LIVE_TESTING.md).
 Working from an existing installation? Use the [bootstrap procedure](docs/BOOTSTRAP.md).

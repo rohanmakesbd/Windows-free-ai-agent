@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 with tempfile.TemporaryDirectory(prefix="rohan-ai-smoke-") as temp_data:
     os.environ["LOCALAPPDATA"] = temp_data
-    from PySide6.QtCore import QSettings
+    from PySide6.QtCore import QSettings, Qt
     from PySide6.QtWidgets import QApplication
     from app.ui.main_window import MainWindow
     app=QApplication.instance() or QApplication(sys.argv)
@@ -30,9 +30,17 @@ with tempfile.TemporaryDirectory(prefix="rohan-ai-smoke-") as temp_data:
         f"Window {frame} does not intersect any screen")
     window.nav.setCurrentRow(1)
     assert window.pages.currentIndex()==1
-    pages={window.nav.item(i).text():window.pages.widget(i) for i in range(window.nav.count())}
+    # The list items show translated labels; the page names live in the item data.
+    pages={window.nav.item(i).data(Qt.ItemDataRole.UserRole):window.pages.widget(i) for i in range(window.nav.count())}
     for name in ("Desktop Control","AI Chat","Voice","Tasks","History & Settings"):
         assert name in pages, f"Missing page {name}"
+    # Chat-first shell: the app opens on the chat screen; Settings swaps the sidebar for the settings list.
+    window.nav.setCurrentRow(window.nav_row("AI Chat"))
+    assert not window.settings_open() and window.sidebar.list is not None
+    window.open_settings("Desktop Control")
+    assert window.settings_open() and window.pages.currentIndex()==window.nav_row("Desktop Control")
+    window.close_settings()
+    assert not window.settings_open() and window.pages.currentIndex()==window.nav_row("AI Chat")
     assert hasattr(window,"application_launcher") and hasattr(window,"window_manager")
     assert window.application_launcher.list_allowed()=={}
     # Build every page: a missing Qt widget or signal connection fails here on Windows.

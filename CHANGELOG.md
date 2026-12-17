@@ -3,6 +3,38 @@
 All notable changes to ROHAN DESKTOP AI. Versions follow [Semantic Versioning](https://semver.org/).
 The version in `app/version.py` is the single source of truth for every other version reference.
 
+## [Unreleased]
+
+### Added
+
+- A chat-first interface. The app opens on one calm screen: a time-of-day greeting, a single rounded
+  input box (Enter sends, Shift+Enter adds a line), and a sidebar with **New chat**, chat search, the
+  list of your chats, **Emergency stop** and **Settings**. The AI service, model and mode
+  (**Chat** / **Computer task**) are one click away under the input box; a banner asks for an API key
+  when the chosen service has none. Computer tasks still show every proposed step for approval.
+- Several conversations. Chats are listed in the sidebar (newest activity first), named after their
+  first message, and can be searched, renamed and deleted from the right-click menu. Replies that
+  arrive after you switched chats are saved in the chat they belong to.
+- Bengali and English for the sidebar and chat screen, chosen under Settings → General & data
+  (Bengali is the default), plus an optional name for the greeting.
+- Microphone, read-aloud and copy buttons in the chat itself; assistant replies render Markdown.
+
+### Changed
+
+- The old two-column navigation is now **Settings**, opened from the gear at the bottom of the
+  sidebar. Its sections are the former pages (API keys, Models, Tasks, Permissions, Voice, Desktop
+  control, Browser, Updates, General & data); their contents are unchanged and scroll on small windows.
+- Dark theme with a Fusion base style. Status messages appear as a small floating note instead of a
+  status bar.
+- Database schema version 3 adds a `conversations` table and a `conversation_id` column. The migration
+  is additive: existing history becomes one chat named after its first question, and backups made by
+  earlier versions still restore.
+
+### Fixed
+
+- Clearing the conversation history while a chat request was pending left the window believing the
+  request was still running, which blocked further messages until restart.
+
 ## [0.1.1] — 2026-12-15
 
 ### Fixed
